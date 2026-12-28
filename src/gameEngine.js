@@ -21,16 +21,26 @@ export const STRUCTS = [
   { key: 'hq',   icon: '⭐', name: 'HQ'   }
 ];
 
-function slerpVec3(a, b, t) {
-  const va = a.clone().normalize();
-  const vb = b.clone().normalize();
-  const d = THREE.MathUtils.clamp(va.dot(vb), -1, 1);
+// Reusable scratch vectors to avoid per-frame GC allocations on mobile
+const _slerpA = new THREE.Vector3();
+const _slerpB = new THREE.Vector3();
+const _prevPos = new THREE.Vector3();
+const _dirVec = new THREE.Vector3();
+const _deltaVec = new THREE.Vector3();
+const EMPTY_OWNED = Object.freeze([]);
+
+function slerpVec3Into(a, b, t, out) {
+  _slerpA.copy(a).normalize();
+  _slerpB.copy(b).normalize();
+  const d = THREE.MathUtils.clamp(_slerpA.dot(_slerpB), -1, 1);
   const th = Math.acos(d);
-  if (th < 1e-4) return va.lerp(vb, t).normalize();
+  if (th < 1e-4) {
+    return out.copy(_slerpA).lerp(_slerpB, t).normalize();
+  }
   const s = Math.sin(th);
   const w1 = Math.sin((1 - t) * th) / s;
   const w2 = Math.sin(t * th) / s;
-  return va.multiplyScalar(w1).addScaledVector(vb, w2);
+  return out.copy(_slerpA).multiplyScalar(w1).addScaledVector(_slerpB, w2);
 }
 
 export class GameEngine {
@@ -51,9 +61,20 @@ export class GameEngine {
 
     this.countries = {};
     this.nations = {};
+    this.countryList = [];
+    this.nationList = [];
+    this._ownedMap = new Map();
     this.projectiles = [];
     this.activeThreat = null;
     this.textureDirty = true;
+
+    this.stats = {
+      captured: 0,
+      strikesLaunched: 0,
+      missilesIntercepted: 0,
+      structuresDestroyed: 0,
+      warsWon: 0
+    };
 
     this._initEntities();
   }
@@ -111,17 +132,53 @@ export class GameEngine {
       };
     }
 
+    this.countryList = Object.values(this.countries);
+    this.nationList = Object.values(this.nations);
+    this._rebuildOwnedCache();
+
     // Wire starting defense pacts symmetrically
-    for (const a of Object.values(this.nations)) {
+    for (let i = 0; i < this.nationList.length; i++) {
+      const a = this.nationList[i];
       if (a.bloc === 'NONE') continue;
-      for (const b of Object.values(this.nations)) {
+      for (let j = 0; j < this.nationList.length; j++) {
+        const b = this.nationList[j];
         if (a.id !== b.id && b.bloc === a.bloc) a.allies.add(b.id);
       }
     }
   }
 
+  _rebuildOwnedCache() {
+    this._ownedMap.clear();
+    for (let i = 0; i < this.nationList.length; i++) {
+      this._ownedMap.set(this.nationList[i].id, []);
+    }
+    for (let i = 0; i < this.countryList.length; i++) {
+      const c = this.countryList[i];
+      let arr = this._ownedMap.get(c.owner);
+      if (!arr) {
+        arr = [];
+        this._ownedMap.set(c.owner, arr);
+      }
+      arr.push(c);
+    }
+  }
+
+  _moveOwnership(T, oldId, newId) {
+    const oldArr = this._ownedMap.get(oldId);
+    if (oldArr) {
+      const idx = oldArr.indexOf(T);
+      if (idx !== -1) oldArr.splice(idx, 1);
+    }
+    let newArr = this._ownedMap.get(newId);
+    if (!newArr) {
+      newArr = [];
+      this._ownedMap.set(newId, newArr);
+    }
+    newArr.push(T);
+  }
+
   getOwned(nationId) {
-    return Object.values(this.countries).filter(c => c.owner === nationId);
+    return this._ownedMap.get(nationId) || EMPTY_OWNED;
   }
 
   isBreached(c) {
@@ -135,14 +192,22 @@ export class GameEngine {
     if (this.simTime < c.samJammedUntil) return 0;
     const r = c.structures.sam.hp / c.structures.sam.maxHp;
     if (r <= 0.15) return 0;
-    return THREE.MathUtils.clamp((0.68 + c.fortified * 0.08) * Math.min(1, r * 1.15), 0, 0.88);
+    // Underdog home defense morale slightly sharpens homeland SAM batteries
+    let moraleBonus = 0;
+    if (c.id === c.owner && c.tier <= 2) {
+      const cnt = this.getOwned(c.owner).length;
+      if (cnt === 1) moraleBonus = 0.06;
+      else if (cnt === 2) moraleBonus = 0.03;
+    }
+    return THREE.MathUtils.clamp((0.68 + c.fortified * 0.08 + moraleBonus) * Math.min(1, r * 1.15), 0, 0.90);
   }
 
   bestOrigin(nationId, targetC, wid) {
     const owned = this.getOwned(nationId);
     const w = WEAPON_MAP[wid];
     let best = null, bestD = Infinity;
-    for (const c of owned) {
+    for (let i = 0; i < owned.length; i++) {
+      const c = owned[i];
       if (w.silo && c.structures.ind.hp <= 10) continue;
       const d = greatCircleDeg(c.centerVec, targetC.centerVec);
       if (d < bestD) { bestD = d; best = c; }
@@ -150,8 +215,13 @@ export class GameEngine {
     return best ? { origin: best, deg: bestD } : null;
   }
 
-  pickSmartStruct(c, wid) {
-    if (this.manualStruct) return this.manualStruct;
+  _inRange(nationId, targetC, wid) {
+    const orig = this.bestOrigin(nationId, targetC, wid);
+    return !!(orig && orig.deg <= WEAPON_MAP[wid].range);
+  }
+
+  pickSmartStruct(c, wid, allowManual = true) {
+    if (allowManual && this.manualStruct) return this.manualStruct;
     if (wid === 'soldiers') return 'hq';
     if (wid === 'drones' || wid === 'cyber') return 'sam';
     if (wid === 'covert') return 'base';
@@ -159,6 +229,88 @@ export class GameEngine {
     if (c.structures.ind.hp > c.structures.ind.maxHp * 0.22) return 'ind';
     if (c.structures.sam.hp > c.structures.sam.maxHp * 0.22) return 'sam';
     return 'hq';
+  }
+
+  getTacticalHint(country) {
+    const c = typeof country === 'string' ? this.countries[country] : country;
+    if (!c || c.owner === this.playerId) return null;
+
+    const pl = this.nations[this.playerId];
+    const ow = this.nations[c.owner];
+    if (!pl || !ow) return null;
+
+    // 1. Capital Breached -> Capture with Soldiers!
+    if (this.isBreached(c)) {
+      if (this._inRange(this.playerId, c, 'soldiers')) {
+        return { badge: '⚔ CAPTURE!', weaponId: 'soldiers', color: '#10b981' };
+      }
+      return { badge: '🗺 NEED BASE', weaponId: 'soldiers', color: '#f59e0b' };
+    }
+
+    // 2. Heavily Allied & Not Yet At War -> Split Allies with Covert!
+    const fractured = this.simTime < c.pactFracturedUntil;
+    const atWar = pl.enemies.has(c.owner);
+    if (!atWar && !fractured && ow.allies.size >= 2) {
+      let liveAllies = 0;
+      for (const aid of ow.allies) {
+        if (aid !== this.playerId && this.nations[aid]?.alive) liveAllies++;
+      }
+      if (liveAllies >= 2 && (pl.unlocked.covert || pl.tech >= WEAPON_MAP.covert.tech)) {
+        return { badge: '🕵 SPLIT ALLIES', weaponId: 'covert', color: '#fbbf24' };
+      }
+    }
+
+    // 3. SAM Currently EMP-Jammed -> Cash in +35% Jammed Crit!
+    if (this.simTime < c.samJammedUntil) {
+      if (pl.unlocked.hypersonic && this._inRange(this.playerId, c, 'hypersonic')) {
+        return { badge: '☄ JAMMED CRIT!', weaponId: 'hypersonic', color: '#f43f5e' };
+      }
+      if (pl.unlocked.rocket && this._inRange(this.playerId, c, 'rocket')) {
+        return { badge: '🚀 JAMMED CRIT!', weaponId: 'rocket', color: '#f97316' };
+      }
+      if (this._inRange(this.playerId, c, 'jets')) {
+        return { badge: '✈ JAMMED CRIT!', weaponId: 'jets', color: '#f59e0b' };
+      }
+      return { badge: '✈ SMASH BASE', weaponId: 'jets', color: '#f59e0b' };
+    }
+
+    // 4. SAM Active -> Jam or Suppress SAM first!
+    if (this.samChance(c) > 0.25) {
+      if (pl.unlocked.cyber) {
+        return { badge: '⚡ JAM SAM', weaponId: 'cyber', color: '#38bdf8' };
+      }
+      if (this._inRange(this.playerId, c, 'drones')) {
+        return { badge: '⚡ JAM SAM', weaponId: 'drones', color: '#38bdf8' };
+      }
+      if (pl.unlocked.hypersonic && this._inRange(this.playerId, c, 'hypersonic')) {
+        return { badge: '☄ PIERCE SAM', weaponId: 'hypersonic', color: '#f43f5e' };
+      }
+      return { badge: '⚡ JAM SAM', weaponId: 'cyber', color: '#38bdf8' };
+    }
+
+    // 5. Airspace Clear -> Smash Base or Silo to Trigger Breach!
+    const baseUp = c.structures.base.hp >= c.structures.base.maxHp * 0.22;
+    if (baseUp) {
+      if (this._inRange(this.playerId, c, 'jets')) {
+        return { badge: '✈ SMASH BASE', weaponId: 'jets', color: '#f59e0b' };
+      }
+      if (pl.unlocked.hypersonic && this._inRange(this.playerId, c, 'hypersonic')) {
+        return { badge: '☄ SMASH BASE', weaponId: 'hypersonic', color: '#f43f5e' };
+      }
+      if (pl.unlocked.rocket && this._inRange(this.playerId, c, 'rocket')) {
+        return { badge: '🚀 SMASH BASE', weaponId: 'rocket', color: '#f97316' };
+      }
+      return { badge: '🚀 SMASH BASE', weaponId: 'rocket', color: '#f97316' };
+    }
+
+    // Base is down, finish Silo/SAM to breach
+    if (this._inRange(this.playerId, c, 'jets')) {
+      return { badge: '✈ BREACH SILO', weaponId: 'jets', color: '#f59e0b' };
+    }
+    if (pl.unlocked.rocket && this._inRange(this.playerId, c, 'rocket')) {
+      return { badge: '🚀 BREACH SILO', weaponId: 'rocket', color: '#f97316' };
+    }
+    return { badge: '✦ BREACH SAM', weaponId: 'drones', color: '#38bdf8' };
   }
 
   declareWar(aId, dId, silent = false) {
@@ -187,7 +339,8 @@ export class GameEngine {
           joined++;
         }
         if (joined > 0 && aId === this.playerId) {
-          SFX.alarm();
+          SFX.alarm?.();
+          SFX.haptic?.('warning');
           this.cb.onToast(`🛡 ${joined} allies entered war against you!`, '#ef4444', dId);
         }
       }
@@ -205,7 +358,8 @@ export class GameEngine {
     const orig = this.bestOrigin(aId, T, wid);
     if (!orig || orig.deg > w.range) return false;
 
-    const targetStruct = forcedStruct || this.pickSmartStruct(T, wid);
+    const isPlayer = aId === this.playerId;
+    const targetStruct = forcedStruct || this.pickSmartStruct(T, wid, isPlayer && targetCid === this.selectedId);
     A.funds -= w.cost;
     if (w.troops) A.troops -= w.troops;
     if (wid !== 'covert') this.declareWar(aId, T.owner, false);
@@ -218,7 +372,7 @@ export class GameEngine {
     const proj = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       aId,
-      isPlayer: aId === this.playerId,
+      isPlayer,
       targetId: T.id,
       wid,
       camType: w.cam,
@@ -242,17 +396,31 @@ export class GameEngine {
 
     this.projectiles.push(proj);
 
-    if (aId === this.playerId) {
-      if (w.cam === 'rocket') SFX.rocket();
-      else if (w.cam === 'jet') SFX.jet();
-      else if (w.cam === 'soldiers') SFX.soldiers();
-      else SFX.cyber();
+    if (isPlayer) {
+      this.stats.strikesLaunched++;
+      if (wid === 'hypersonic') {
+        if (typeof SFX.hypersonic === 'function') SFX.hypersonic(); else SFX.rocket?.();
+      } else if (w.cam === 'rocket') {
+        SFX.rocket?.();
+      } else if (w.cam === 'jet') {
+        SFX.jet?.();
+      } else if (w.cam === 'soldiers') {
+        SFX.soldiers?.();
+      } else if (wid === 'drones') {
+        if (typeof SFX.drone === 'function') SFX.drone(); else SFX.cyber?.();
+      } else if (wid === 'covert') {
+        if (typeof SFX.covert === 'function') SFX.covert(); else SFX.cyber?.();
+      } else {
+        SFX.cyber?.();
+      }
+      SFX.haptic?.(w.cam === 'rocket' ? 'heavy' : 'light');
 
       if (this.actionCamsOn) {
         this.cb.onActionCamStart(proj);
       }
     } else if (T.owner === this.playerId) {
-      SFX.alarm();
+      SFX.alarm?.();
+      SFX.haptic?.('warning');
       this.activeThreat = proj;
       this.cb.onThreat(proj, `${w.icon} ${A.name} → ${T.name}`);
     }
@@ -261,54 +429,108 @@ export class GameEngine {
     return true;
   }
 
+  _applyStructDamage(T, key, amount, attackerId) {
+    const st = T.structures[key];
+    const wasAlive = st.hp > 5;
+    st.hp = Math.max(0, st.hp - amount);
+    if (wasAlive && st.hp <= 5 && attackerId === this.playerId) {
+      this.stats.structuresDestroyed++;
+    }
+  }
+
+  _checkBreachTransition(T, wasBreached, attackerId) {
+    if (wasBreached || !this.isBreached(T)) return;
+    const callPos = T.structures.hq.pos.clone().multiplyScalar(1.055);
+    this.cb.onFloat(callPos, '★ CAPITAL BREACHED!', '#fbbf24');
+    this.textureDirty = true;
+
+    if (attackerId === this.playerId) {
+      SFX.breach?.();
+      SFX.haptic?.('breach');
+      this.cb.onToast(`★ ${T.name} BREACHED — Send Soldiers!`, '#fbbf24', T.id);
+    } else if (T.owner === this.playerId) {
+      SFX.alarm?.();
+      SFX.haptic?.('warning');
+      this.cb.onToast(`⚠ ${T.name} BREACHED — Repair now!`, '#ef4444', T.id);
+    } else if (this.globe.cam.followProj && this.globe.cam.followProj.targetId === T.id) {
+      SFX.breach?.();
+    }
+  }
+
   _resolveImpact(p) {
     const T = this.countries[p.targetId];
     const A = this.nations[p.aId];
     if (!T || !A) return;
     const playerRel = p.aId === this.playerId || T.owner === this.playerId;
+    const isFollowed = this.globe.cam.followProj === p;
 
     if (p.intercepted) {
-      this.globe.spawnExplosion(p.pos, 0x38bdf8, false);
+      if (T.owner === this.playerId) this.stats.missilesIntercepted++;
+      this.globe.spawnExplosion(p.pos, 0x38bdf8, 'small');
       this.cb.onFloat(p.pos.clone(), '🛡 INTERCEPTED', '#38bdf8');
-      if (playerRel) SFX.intercept();
+      if (playerRel || isFollowed) {
+        SFX.intercept?.();
+        SFX.haptic?.('light');
+      }
+      this.cb.onStateDirty();
       return;
     }
 
     const pos = p.endVec.clone().multiplyScalar(1.012);
-    const st = T.structures[p.targetStruct];
+    const wasBreached = this.isBreached(T);
+    const samWasJammed = this.simTime < T.samJammedUntil;
 
     if (p.wid === 'cyber') {
-      T.samJammedUntil = this.simTime + 24;
-      T.structures.sam.hp = Math.max(0, T.structures.sam.hp - 20);
-      this.globe.spawnExplosion(pos, 0x38bdf8, false);
+      T.samJammedUntil = Math.max(T.samJammedUntil, this.simTime + 24);
+      this._applyStructDamage(T, 'sam', 20, p.aId);
+      this.globe.spawnExplosion(pos, 0x38bdf8, 'emp');
       this.cb.onFloat(pos, '⚡ SAM JAMMED 24s', '#38bdf8');
-      if (playerRel) SFX.cyber();
+      if (playerRel || isFollowed) {
+        SFX.cyber?.();
+        SFX.haptic?.('emp');
+      }
+      this._checkBreachTransition(T, wasBreached, p.aId);
+      this.cb.onStateDirty();
       return;
     }
     if (p.wid === 'covert') {
-      T.pactFracturedUntil = this.simTime + 50;
-      T.structures.base.hp = Math.max(0, T.structures.base.hp - 38);
-      this.globe.spawnExplosion(pos, 0xfbbf24, false);
+      T.pactFracturedUntil = Math.max(T.pactFracturedUntil, this.simTime + 50);
+      this._applyStructDamage(T, 'base', 38, p.aId);
+      this.globe.spawnExplosion(pos, 0xfbbf24, 'small');
       this.cb.onFloat(pos, '🕵 ALLIES SPLIT', '#fbbf24');
-      if (playerRel) SFX.cyber();
+      if (playerRel || isFollowed) {
+        if (typeof SFX.covert === 'function') SFX.covert(); else SFX.cyber?.();
+        SFX.haptic?.('light');
+      }
+      this._checkBreachTransition(T, wasBreached, p.aId);
+      this.cb.onStateDirty();
       return;
     }
     if (p.wid === 'soldiers') {
-      if (!this.isBreached(T)) {
-        T.structures.base.hp = Math.max(0, T.structures.base.hp - 18);
-        this.globe.spawnExplosion(pos, 0xef4444, false);
+      if (!wasBreached) {
+        this._applyStructDamage(T, 'base', 18, p.aId);
+        this.globe.spawnExplosion(pos, 0xef4444, 'small');
         this.cb.onFloat(pos, '✖ DESTROY BASE FIRST', '#ef4444');
-        if (playerRel) SFX.explode(false);
+        if (playerRel || isFollowed) {
+          SFX.explode?.(false);
+          SFX.haptic?.('light');
+        }
+        this._checkBreachTransition(T, wasBreached, p.aId);
+        this.cb.onStateDirty();
         return;
       }
-      const dmg = 82 + Math.random() * 28;
-      T.structures.hq.hp = Math.max(0, T.structures.hq.hp - dmg);
-      this.globe.spawnExplosion(pos, 0xf59e0b, false);
+      const dmg = Math.round(82 + Math.random() * 28);
+      this._applyStructDamage(T, 'hq', dmg, p.aId);
+      this.globe.spawnExplosion(pos, 0xf59e0b, 'medium');
       if (T.structures.hq.hp <= 5) {
         this._occupy(T, p.aId);
       } else {
-        this.cb.onFloat(pos, `⭐ HQ -${Math.round(dmg)}`, '#fbbf24');
-        if (playerRel) SFX.explode(false);
+        this.cb.onFloat(pos, `⭐ HQ -${dmg}`, '#fbbf24');
+        if (playerRel || isFollowed) {
+          SFX.explode?.(false);
+          SFX.haptic?.('medium');
+        }
+        this.cb.onStateDirty();
       }
       return;
     }
@@ -319,6 +541,12 @@ export class GameEngine {
     if (p.wid === 'rocket')     dmg = (p.targetStruct === 'ind'  || p.targetStruct === 'base') ? 92 : 58;
     if (p.wid === 'hypersonic') dmg = 120;
 
+    // Jammed-SAM Critical Combo: +35% bonus damage with Jets, Rocket, or Hypersonic!
+    const isJammedCrit = samWasJammed && (p.wid === 'jets' || p.wid === 'rocket' || p.wid === 'hypersonic');
+    if (isJammedCrit) {
+      dmg = Math.round(dmg * 1.35);
+    }
+
     if (p.wid === 'jets') {
       const sp = this.samChance(T);
       if (sp > 0 && Math.random() < sp * 0.85) {
@@ -326,19 +554,62 @@ export class GameEngine {
         this.cb.onFloat(p.endVec.clone().multiplyScalar(1.045), '📡 SAM FLAK!', '#38bdf8');
       }
     }
-    if (p.targetStruct === 'hq' && !this.isBreached(T)) dmg = Math.round(dmg * 0.25);
+    if (p.targetStruct === 'hq' && !wasBreached) dmg = Math.round(dmg * 0.25);
 
-    st.hp = Math.max(0, st.hp - dmg);
-    const big = p.wid === 'rocket' || p.wid === 'hypersonic';
-    const colHex = p.wid === 'hypersonic' ? 0xf43f5e : p.wid === 'rocket' ? 0xf97316 : 0xfbbf24;
-    const colCss = p.wid === 'hypersonic' ? '#f43f5e' : p.wid === 'rocket' ? '#f97316' : '#fbbf24';
-    this.globe.spawnExplosion(pos, colHex, big);
-    this.cb.onFloat(pos, `${p.targetStruct.toUpperCase()} -${dmg}`, colCss);
-
-    if (playerRel || this.globe.cam.followProj === p) {
-      SFX.explode(big);
-      this.globe.cam.shake = big ? 0.025 : 0.012;
+    // Underdog Home Defense Morale: small nations resist superpower/empire steamrolling on home soil
+    if (!isJammedCrit && T.id === T.owner) {
+      const defOwned = this.getOwned(T.owner).length;
+      const atkOwned = this.getOwned(p.aId).length;
+      const D = this.nations[T.owner];
+      if (defOwned <= 2 && D) {
+        if (atkOwned > defOwned + 1 || A.tier > D.tier) {
+          dmg = Math.max(8, Math.round(dmg * 0.84));
+        } else if (defOwned === 1) {
+          dmg = Math.max(8, Math.round(dmg * 0.94));
+        }
+      }
     }
+
+    this._applyStructDamage(T, p.targetStruct, dmg, p.aId);
+
+    // Drones targeting SAM apply a 9s tactical ECM disruption so early players can combo into Jets!
+    let droneJammed = false;
+    if (p.wid === 'drones' && p.targetStruct === 'sam') {
+      T.samJammedUntil = Math.max(T.samJammedUntil, this.simTime + 9);
+      droneJammed = true;
+    }
+
+    const big = p.wid === 'rocket' || p.wid === 'hypersonic';
+    const expStyle = droneJammed ? 'emp' :
+                     (big || isJammedCrit) ? 'big' :
+                     p.wid === 'jets' ? 'medium' : 'small';
+    const colHex = droneJammed ? 0x38bdf8 :
+                   p.wid === 'hypersonic' ? 0xf43f5e :
+                   p.wid === 'rocket' ? 0xf97316 :
+                   isJammedCrit ? 0xfde047 : 0xfbbf24;
+    const colCss = droneJammed ? '#38bdf8' :
+                   p.wid === 'hypersonic' ? '#f43f5e' :
+                   p.wid === 'rocket' ? '#f97316' :
+                   isJammedCrit ? '#fde047' : '#fbbf24';
+
+    this.globe.spawnExplosion(pos, colHex, expStyle);
+    this.cb.onFloat(pos, droneJammed ? `SAM -${dmg} ⚡` : `${p.targetStruct.toUpperCase()} -${dmg}`, colCss);
+
+    if (isJammedCrit) {
+      this.cb.onFloat(p.endVec.clone().multiplyScalar(1.055), '⚡ JAMMED CRIT!', '#fde047');
+    }
+
+    if (playerRel || isFollowed) {
+      if (isJammedCrit) {
+        SFX.crit?.();
+        SFX.haptic?.('crit');
+      }
+      SFX.explode?.(big || isJammedCrit);
+      if (!isJammedCrit) SFX.haptic?.(big ? 'heavy' : 'medium');
+      this.globe.cam.shake = (big || isJammedCrit) ? 0.028 : 0.013;
+    }
+
+    this._checkBreachTransition(T, wasBreached, p.aId);
     this.cb.onStateDirty();
   }
 
@@ -346,6 +617,8 @@ export class GameEngine {
     const oldId = T.owner;
     const N = this.nations[newId], O = this.nations[oldId];
     T.owner = newId;
+    this._moveOwnership(T, oldId, newId);
+
     T.structures.hq.hp   = Math.round(T.structures.hq.maxHp * 0.65);
     T.structures.base.hp = Math.round(T.structures.base.maxHp * 0.38);
     T.structures.sam.hp  = Math.round(T.structures.sam.maxHp * 0.35);
@@ -358,19 +631,25 @@ export class GameEngine {
     N.infamy = THREE.MathUtils.clamp(N.infamy + 8, 0, 100);
     this.textureDirty = true;
 
-    this.globe.spawnExplosion(T.centerVec.clone().multiplyScalar(1.015), 0x10b981, true);
+    this.globe.spawnExplosion(T.centerVec.clone().multiplyScalar(1.015), 0x10b981, 'capture');
     this.cb.onFloat(T.centerVec.clone().multiplyScalar(1.045), `🏴 ${N.name.toUpperCase()}!`, '#10b981');
 
     if (newId === this.playerId) {
-      SFX.capture();
+      this.stats.captured++;
+      SFX.capture?.();
+      SFX.haptic?.('capture');
       this.cb.onToast(`🏴 Occupied ${T.name}!`, '#10b981', T.id);
     } else if (oldId === this.playerId) {
-      SFX.alarm();
+      SFX.alarm?.();
+      SFX.haptic?.('warning');
       this.cb.onToast(`✖ Lost ${T.name} to ${N.name}!`, '#ef4444', T.id);
     }
 
     if (O && this.getOwned(oldId).length === 0) {
       O.alive = false;
+      if (newId === this.playerId) {
+        this.stats.warsWon++;
+      }
       if (oldId === this.playerId) {
         this.paused = true;
         this.cb.onEnd(false, `Your last territory fell to ${N.name}.`);
@@ -395,21 +674,46 @@ export class GameEngine {
   }
 
   _updateEconomyAndAI(dt) {
-    const allCountries = Object.values(this.countries);
+    const allCountries = this.countryList;
+    const allNations = this.nationList;
 
-    for (const n of Object.values(this.nations)) {
+    // Count active non-player-involved AI projectiles once per tick (mobile perf cap <= 14)
+    let aiProjCount = 0;
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
+      if (!p.isPlayer && this.countries[p.targetId]?.owner !== this.playerId) {
+        aiProjCount++;
+      }
+    }
+
+    for (let ni = 0; ni < allNations.length; ni++) {
+      const n = allNations[ni];
       if (!n.alive) continue;
       const owned = this.getOwned(n.id);
-      if (!owned.length) { n.alive = false; continue; }
+      const ownedCount = owned.length;
+      if (ownedCount === 0) { n.alive = false; continue; }
 
       let fr = 3.6, tr = 2.8, te = 1.4;
-      for (const c of owned) {
+      for (let oi = 0; oi < ownedCount; oi++) {
+        const c = owned[oi];
         const ir = c.structures.ind.hp / c.structures.ind.maxHp;
         const br = c.structures.base.hp / c.structures.base.maxHp;
         fr += (4.4 + c.tier * 2.2) * (0.2 + 0.8 * ir);
         tr += (3.2 + c.tier * 1.4) * (0.2 + 0.8 * br);
         te += (1.2 + c.tier * 0.65) * (0.25 + 0.75 * ir);
       }
+
+      // Overextension upkeep for large empires (>5 territories)
+      if (ownedCount > 5) {
+        const upkeepMult = Math.max(0.55, 1 - (ownedCount - 5) * 0.032);
+        fr *= upkeepMult;
+      } else if (ownedCount <= 2 && n.enemies.size > 0) {
+        // Underdog wartime home mobilization morale boost
+        const moraleMult = ownedCount === 1 ? 1.18 : 1.10;
+        fr *= moraleMult;
+        tr *= moraleMult;
+      }
+
       n.funds  = Math.min(2500, n.funds  + fr * dt);
       n.troops = Math.min(1200, n.troops + tr * dt);
       n.tech   = Math.min(1200, n.tech   + te * dt);
@@ -426,78 +730,128 @@ export class GameEngine {
         if (!n.unlocked[wid] && n.tech >= w.tech) { n.tech -= w.tech; n.unlocked[wid] = true; break; }
       }
 
-      // Repair damaged home
+      // Repair damaged home territory
       const home = owned[0];
       if (this.simTime > home.samJammedUntil && n.funds >= 95 &&
           (home.structures.sam.hp < home.structures.sam.maxHp * 0.45 || home.structures.base.hp < home.structures.base.maxHp * 0.45)) {
         n.funds -= 80;
-        for (const s of STRUCTS) {
-          home.structures[s.key].hp = Math.min(home.structures[s.key].maxHp, home.structures[s.key].hp + home.structures[s.key].maxHp * 0.38);
+        for (let si = 0; si < STRUCTS.length; si++) {
+          const sk = STRUCTS[si].key;
+          home.structures[sk].hp = Math.min(home.structures[sk].maxHp, home.structures[sk].hp + home.structures[sk].maxHp * 0.38);
         }
         continue;
       }
 
-      if (this.projectiles.length > 22 && !n.enemies.has(this.playerId)) continue;
+      // Fortify homeland when flush with funds
+      if (n.funds >= 380 && home.fortified < 2 && Math.random() < 0.14) {
+        n.funds -= 120;
+        home.fortified++;
+        for (let si = 0; si < STRUCTS.length; si++) {
+          const sk = STRUCTS[si].key;
+          home.structures[sk].maxHp += 25;
+          home.structures[sk].hp += 25;
+        }
+        continue;
+      }
 
+      // Cap ambient AI-vs-AI projectiles cleanly at <= 14 while always allowing strikes against player
+      const fightingPlayer = n.enemies.has(this.playerId);
+      if (aiProjCount >= 14 && !fightingPlayer) continue;
+
+      // Zero-allocation single-pass target selection
       let target = null;
-      const enemyCs = allCountries.filter(c => n.enemies.has(c.owner));
-      if (enemyCs.length) {
-        enemyCs.sort((a, b) =>
-          (greatCircleDeg(home.centerVec, a.centerVec) - (this.isBreached(a) ? 35 : 0)) -
-          (greatCircleDeg(home.centerVec, b.centerVec) - (this.isBreached(b) ? 35 : 0))
-        );
-        target = enemyCs[0];
+      let bestScore = Infinity;
+
+      if (n.enemies.size > 0) {
+        for (let ci = 0; ci < allCountries.length; ci++) {
+          const c = allCountries[ci];
+          if (!n.enemies.has(c.owner)) continue;
+          const score = greatCircleDeg(home.centerVec, c.centerVec) - (this.isBreached(c) ? 35 : 0) - (this.simTime < c.samJammedUntil ? 18 : 0);
+          if (score < bestScore) {
+            bestScore = score;
+            target = c;
+          }
+        }
       } else if (n.funds >= 210 && (n.tier >= 2 ? Math.random() < 0.24 : Math.random() < 0.07)) {
-        const near = allCountries.filter(c => c.owner !== n.id && !n.allies.has(c.owner) && greatCircleDeg(home.centerVec, c.centerVec) < 28);
-        if (near.length) {
-          near.sort((a, b) =>
-            (this.nations[a.owner].allies.size * 16 + greatCircleDeg(home.centerVec, a.centerVec)) -
-            (this.nations[b.owner].allies.size * 16 + greatCircleDeg(home.centerVec, b.centerVec))
-          );
-          target = near[0];
+        for (let ci = 0; ci < allCountries.length; ci++) {
+          const c = allCountries[ci];
+          if (c.owner === n.id || n.allies.has(c.owner)) continue;
+          const deg = greatCircleDeg(home.centerVec, c.centerVec);
+          if (deg >= 28) continue;
+          const score = this.nations[c.owner].allies.size * 16 + deg;
+          if (score < bestScore) {
+            bestScore = score;
+            target = c;
+          }
         }
       }
       if (!target) continue;
+      if (target.owner !== this.playerId && aiProjCount >= 14) continue;
 
       const samUp = this.samChance(target) > 0.25;
+      const samJammed = this.simTime < target.samJammedUntil;
       const br = this.isBreached(target);
-      const d = greatCircleDeg(home.centerVec, target.centerVec);
+      const targetOwner = this.nations[target.owner];
       let wid = null, st = null;
-      if (br && n.troops >= 38 && n.funds >= 60 && d <= 46) { wid = 'soldiers'; st = 'hq'; }
-      else if (samUp) {
+
+      // Smart symmetric tactical choices using true frontier origin distance
+      if (br && n.troops >= 38 && n.funds >= 60 && this._inRange(n.id, target, 'soldiers')) {
+        wid = 'soldiers'; st = 'hq';
+      } else if (!n.enemies.has(target.owner) && n.unlocked.covert && n.funds >= 120 &&
+                 targetOwner && targetOwner.allies.size >= 2 && this.simTime >= target.pactFracturedUntil && Math.random() < 0.55) {
+        wid = 'covert'; st = 'base';
+      } else if (samJammed) {
+        // Exploit +35% Jammed-SAM Critical Combo!
+        st = target.structures.base.hp > target.structures.base.maxHp * 0.22 ? 'base' : 'ind';
+        if (n.unlocked.hypersonic && n.funds >= 210 && this._inRange(n.id, target, 'hypersonic') && Math.random() < 0.45) wid = 'hypersonic';
+        else if (n.unlocked.rocket && n.funds >= 130 && this._inRange(n.id, target, 'rocket') && Math.random() < 0.55) wid = 'rocket';
+        else if (n.funds >= 100 && this._inRange(n.id, target, 'jets')) wid = 'jets';
+      } else if (samUp) {
         if (n.unlocked.cyber && n.funds >= 90 && Math.random() < 0.6) { wid = 'cyber'; st = 'sam'; }
-        else if (n.unlocked.hypersonic && n.funds >= 210 && Math.random() < 0.4) { wid = 'hypersonic'; st = 'sam'; }
-        else if (n.funds >= 70 && d <= 62) { wid = 'drones'; st = 'sam'; }
-        else if (n.unlocked.rocket && n.funds >= 135) { wid = 'rocket'; st = 'ind'; }
+        else if (n.unlocked.hypersonic && n.funds >= 210 && this._inRange(n.id, target, 'hypersonic') && Math.random() < 0.4) { wid = 'hypersonic'; st = 'sam'; }
+        else if (n.funds >= 70 && this._inRange(n.id, target, 'drones')) { wid = 'drones'; st = 'sam'; }
+        else if (n.unlocked.rocket && n.funds >= 135 && this._inRange(n.id, target, 'rocket')) { wid = 'rocket'; st = 'ind'; }
       } else {
         st = target.structures.base.hp > target.structures.base.maxHp * 0.22 ? 'base' : 'ind';
-        if (n.unlocked.hypersonic && n.funds >= 210 && Math.random() < 0.35) wid = 'hypersonic';
-        else if (n.unlocked.rocket && n.funds >= 130 && (d > 42 || Math.random() < 0.5)) wid = 'rocket';
+        const dOrig = this.bestOrigin(n.id, target, 'jets');
+        const d = dOrig ? dOrig.deg : 999;
+        if (n.unlocked.hypersonic && n.funds >= 210 && this._inRange(n.id, target, 'hypersonic') && Math.random() < 0.35) wid = 'hypersonic';
+        else if (n.unlocked.rocket && n.funds >= 130 && this._inRange(n.id, target, 'rocket') && (d > 42 || Math.random() < 0.5)) wid = 'rocket';
         else if (n.funds >= 100 && d <= 84) wid = 'jets';
-        else if (n.funds >= 70 && d <= 62) wid = 'drones';
+        else if (n.funds >= 70 && this._inRange(n.id, target, 'drones')) wid = 'drones';
       }
-      if (wid) this.launchAttack(n.id, target.id, wid, st);
+
+      if (wid && this.launchAttack(n.id, target.id, wid, st)) {
+        if (target.owner !== this.playerId) aiProjCount++;
+      }
     }
   }
 
   _updateProjectiles(dt) {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
-      const prev = p.pos.clone();
+      _prevPos.copy(p.pos);
       p.t += dt / p.dur;
       const u = THREE.MathUtils.clamp(p.t, 0, 1);
-      const dir = slerpVec3(p.startVec, p.endVec, u);
+      slerpVec3Into(p.startVec, p.endVec, u, _dirVec);
       const alt = p.wid === 'rocket' ? 0.012 + Math.sin(u * Math.PI) * p.maxAlt :
                   p.wid === 'hypersonic' ? 0.012 + Math.pow(Math.sin(u * Math.PI), 0.7) * (p.maxAlt * 0.7) :
                   p.wid === 'jets' ? 0.016 + Math.sin(u * Math.PI) * 0.055 :
                   p.wid === 'soldiers' ? 0.012 : 0.018 + Math.sin(u * Math.PI) * 0.095;
 
-      p.pos.copy(dir).multiplyScalar(1.0 + alt);
-      const delta = p.pos.clone().sub(prev);
-      if (delta.lengthSq() > 1e-10) p.velDir.copy(delta).normalize();
+      p.pos.copy(_dirVec).multiplyScalar(1.0 + alt);
+      _deltaVec.copy(p.pos).sub(_prevPos);
+      if (_deltaVec.lengthSq() > 1e-10) p.velDir.copy(_deltaVec).normalize();
 
-      p.trail.push(p.pos.clone());
-      if (p.trail.length > (p.wid === 'rocket' || p.wid === 'hypersonic' ? 32 : 16)) p.trail.shift();
+      // Recycle trail Vector3 nodes to eliminate steady-state per-frame allocations
+      const maxTrail = (p.wid === 'rocket' || p.wid === 'hypersonic') ? 32 : 16;
+      if (p.trail.length >= maxTrail) {
+        const recycled = p.trail.shift();
+        recycled.copy(p.pos);
+        p.trail.push(recycled);
+      } else {
+        p.trail.push(p.pos.clone());
+      }
 
       // SAM Interception check at 76% flight for Ballistic Rockets
       if (!p.checked && u >= 0.76 && p.wid === 'rocket') {

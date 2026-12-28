@@ -1,161 +1,108 @@
 import * as THREE from 'three';
 import { DEG, latLonToVec3, vec3ToLatLon } from './worldData.js';
+import {
+  createCountryStructGroup,
+  updateCountryStructGroup,
+  getSurfaceBasis,
+  orientToNormal
+} from './countryModels.js';
+import {
+  createWeaponMesh,
+  animateWeaponMesh,
+  createInterceptorMesh,
+  getTrailColor,
+  ExplosionManager
+} from './weaponModels.js';
 
-// Build a tangent frame { east, north, up } at any point on the unit sphere
-export function getSurfaceBasis(unitPos) {
-  const up = unitPos.clone().normalize();
-  const ref = Math.abs(up.y) > 0.92 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
-  const east = new THREE.Vector3().crossVectors(ref, up).normalize();
-  const north = new THREE.Vector3().crossVectors(up, east).normalize();
-  return { east, north, up };
+export { getSurfaceBasis, orientToNormal };
+
+// ============================================================================
+// MODULE-SCOPED SCRATCH OBJECTS & SHARED MATERIALS (ZERO PER-FRAME ALLOCATIONS)
+// ============================================================================
+const MAX_TRAIL_PTS = 36;
+const SMOOTH_BG_STRUCT_CAP = 6;
+
+const _ndc = new THREE.Vector2();
+const _zeroVec = new THREE.Vector3(0, 0, 0);
+const _yUp = new THREE.Vector3(0, 1, 0);
+const _xAxis = new THREE.Vector3(1, 0, 0);
+
+const _radial = new THREE.Vector3();
+const _toEnd = new THREE.Vector3();
+const _tang = new THREE.Vector3();
+const _hFwd = new THREE.Vector3();
+const _side = new THREE.Vector3();
+const _surfAhead = new THREE.Vector3();
+const _dPos = new THREE.Vector3();
+const _dLook = new THREE.Vector3();
+const _dUp = new THREE.Vector3();
+const _basisEast = new THREE.Vector3();
+const _basisNorth = new THREE.Vector3();
+const _basisUp = new THREE.Vector3();
+const _tmpA = new THREE.Vector3();
+const _tmpB = new THREE.Vector3();
+const _projTmp = new THREE.Vector3();
+const _camDir = new THREE.Vector3();
+
+const ARC_MAT_ALLY = new THREE.MeshBasicMaterial({
+  color: 0x38bdf8,
+  transparent: true,
+  opacity: 0.65,
+  depthWrite: false
+});
+
+const ARC_MAT_WAR = new THREE.MeshBasicMaterial({
+  color: 0xef4444,
+  transparent: true,
+  opacity: 0.72,
+  depthWrite: false
+});
+
+const TRAIL_MAT_CACHE = new Map();
+function getSharedTrailMaterial(wid) {
+  let mat = TRAIL_MAT_CACHE.get(wid);
+  if (!mat) {
+    mat = new THREE.LineBasicMaterial({
+      color: getTrailColor(wid),
+      transparent: true,
+      opacity: 0.85
+    });
+    TRAIL_MAT_CACHE.set(wid, mat);
+  }
+  return mat;
 }
 
-export function orientToNormal(obj, unitPos, radius = 1.004) {
-  const up = unitPos.clone().normalize();
-  obj.position.copy(up).multiplyScalar(radius);
-  obj.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
+function latLonToVec3Into(lat, lon, r, out) {
+  const phi = lat * DEG;
+  const lam = lon * DEG;
+  const cp = Math.cos(phi);
+  return out.set(
+    r * cp * Math.cos(lam),
+    r * Math.sin(phi),
+    -r * cp * Math.sin(lam)
+  );
+}
+
+function surfaceBasisInto(unitPos, eastOut, northOut, upOut) {
+  upOut.copy(unitPos).normalize();
+  const ref = Math.abs(upOut.y) > 0.92 ? _xAxis : _yUp;
+  eastOut.crossVectors(ref, upOut).normalize();
+  northOut.crossVectors(upOut, eastOut).normalize();
 }
 
 // ============================================================================
-// REUSABLE 3D MODEL BUILDERS (Real Three.js Meshes, GPU-Friendly)
-// ============================================================================
-const MAT = {
-  steel: new THREE.MeshStandardMaterial({ color: 0xdbeafe, metalness: 0.65, roughness: 0.3 }),
-  darkSteel: new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.35 }),
-  samCyan: new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.65, metalness: 0.4, roughness: 0.25 }),
-  samJammed: new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xd97706, emissiveIntensity: 0.7, roughness: 0.3 }),
-  baseOrange: new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0x9a3412, emissiveIntensity: 0.45, metalness: 0.45, roughness: 0.4 }),
-  siloGold: new THREE.MeshStandardMaterial({ color: 0xeab308, emissive: 0xa16207, emissiveIntensity: 0.55, metalness: 0.5, roughness: 0.3 }),
-  hqWhite: new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0x38bdf8, emissiveIntensity: 0.35, metalness: 0.4, roughness: 0.25 }),
-  ruin: new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.9, metalness: 0.1 }),
-  rocketNose: new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xb91c1c, emissiveIntensity: 0.5, roughness: 0.3 }),
-  hyperNose: new THREE.MeshStandardMaterial({ color: 0xf43f5e, emissive: 0xe11d48, emissiveIntensity: 0.9, roughness: 0.2 }),
-  flame: new THREE.MeshBasicMaterial({ color: 0xfb923c, transparent: true, opacity: 0.92 }),
-  plasmaFlame: new THREE.MeshBasicMaterial({ color: 0xfb7185, transparent: true, opacity: 0.95 }),
-  jetBody: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.75, roughness: 0.25 }),
-  afterburner: new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
-  tankFriendly: new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x065f46, emissiveIntensity: 0.35, roughness: 0.45 }),
-  tankEnemy: new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x7f1d1d, emissiveIntensity: 0.35, roughness: 0.45 }),
-  droneGlow: new THREE.MeshBasicMaterial({ color: 0xfacc15 }),
-  cyberBeam: new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72, side: THREE.DoubleSide }),
-  breachRing: new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.9, side: THREE.DoubleSide }),
-  lockRing: new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.92, side: THREE.DoubleSide }),
-  samRing: new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45, side: THREE.DoubleSide })
-};
-
-const GEO = {
-  dome: new THREE.SphereGeometry(0.0085, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55),
-  dish: new THREE.ConeGeometry(0.006, 0.004, 8, 1, true),
-  bunker: new THREE.CylinderGeometry(0.008, 0.011, 0.008, 6),
-  siloTube: new THREE.CylinderGeometry(0.006, 0.0075, 0.015, 10),
-  siloRing: new THREE.TorusGeometry(0.0085, 0.0014, 6, 14),
-  hqBase: new THREE.CylinderGeometry(0.007, 0.011, 0.014, 6),
-  hqSpire: new THREE.ConeGeometry(0.0055, 0.020, 6),
-  ring: new THREE.RingGeometry(0.012, 0.0155, 20),
-  ruin: new THREE.CylinderGeometry(0.007, 0.009, 0.003, 6),
-  // Projectiles
-  rocketBody: new THREE.CylinderGeometry(0.0038, 0.0048, 0.026, 8),
-  rocketCone: new THREE.ConeGeometry(0.0038, 0.012, 8),
-  rocketFlame: new THREE.ConeGeometry(0.0045, 0.024, 8),
-  jetFuselage: new THREE.ConeGeometry(0.0032, 0.022, 6),
-  jetWing: new THREE.BoxGeometry(0.024, 0.0012, 0.0075),
-  tankHull: new THREE.BoxGeometry(0.008, 0.0045, 0.012),
-  tankTurret: new THREE.BoxGeometry(0.005, 0.0035, 0.006),
-  droneSphere: new THREE.OctahedronGeometry(0.0035, 0),
-  shockTorus: new THREE.TorusGeometry(0.022, 0.0028, 8, 24),
-  fireball: new THREE.IcosahedronGeometry(0.018, 1),
-  spark: new THREE.SphereGeometry(0.0026, 5, 5)
-};
-
-function createRocketMesh(isHypersonic) {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(GEO.rocketBody, MAT.steel);
-  body.rotation.x = Math.PI * 0.5;
-  g.add(body);
-
-  const nose = new THREE.Mesh(GEO.rocketCone, isHypersonic ? MAT.hyperNose : MAT.rocketNose);
-  nose.rotation.x = Math.PI * 0.5;
-  nose.position.z = 0.019;
-  g.add(nose);
-
-  const flame = new THREE.Mesh(GEO.rocketFlame, isHypersonic ? MAT.plasmaFlame : MAT.flame);
-  flame.rotation.x = -Math.PI * 0.5;
-  flame.position.z = -0.023;
-  flame.name = 'flame';
-  g.add(flame);
-
-  const glow = new THREE.PointLight(isHypersonic ? 0xf43f5e : 0xf97316, 1.4, 0.45);
-  glow.position.z = -0.02;
-  g.add(glow);
-  return g;
-}
-
-function createJetSquadronMesh() {
-  const g = new THREE.Group();
-  const offsets = [[0, 0, 0], [-0.018, 0, -0.015], [0.018, 0, -0.015]];
-  for (const [ox, oy, oz] of offsets) {
-    const jet = new THREE.Group();
-    const fuse = new THREE.Mesh(GEO.jetFuselage, MAT.jetBody);
-    fuse.rotation.x = Math.PI * 0.5;
-    jet.add(fuse);
-    const wing = new THREE.Mesh(GEO.jetWing, MAT.steel);
-    wing.position.z = -0.002;
-    jet.add(wing);
-    const burner = new THREE.Mesh(GEO.spark, MAT.afterburner);
-    burner.position.z = -0.012;
-    jet.add(burner);
-    jet.position.set(ox, oy, oz);
-    g.add(jet);
-  }
-  return g;
-}
-
-function createSoldiersMesh(isPlayer) {
-  const g = new THREE.Group();
-  const mat = isPlayer ? MAT.tankFriendly : MAT.tankEnemy;
-  const offsets = [[0, 0, 0.008], [-0.012, 0, -0.006], [0.012, 0, -0.006]];
-  for (const [ox, oy, oz] of offsets) {
-    const tank = new THREE.Group();
-    const hull = new THREE.Mesh(GEO.tankHull, mat);
-    tank.add(hull);
-    const tur = new THREE.Mesh(GEO.tankTurret, MAT.darkSteel);
-    tur.position.y = 0.0038;
-    tank.add(tur);
-    tank.position.set(ox, oy, oz);
-    g.add(tank);
-  }
-  return g;
-}
-
-function createDroneSwarmMesh() {
-  const g = new THREE.Group();
-  for (let i = 0; i < 8; i++) {
-    const d = new THREE.Mesh(GEO.droneSphere, MAT.droneGlow);
-    d.userData.phase = (i / 8) * Math.PI * 2;
-    g.add(d);
-  }
-  return g;
-}
-
-function createCyberOrbMesh(isCovert) {
-  const g = new THREE.Group();
-  const ring = new THREE.Mesh(GEO.siloRing, isCovert ? MAT.lockRing : MAT.cyberBeam);
-  g.add(ring);
-  const core = new THREE.Mesh(GEO.droneSphere, isCovert ? MAT.lockRing : MAT.samCyan);
-  g.add(core);
-  return g;
-}
-
-// ============================================================================
-// MAIN THREE.JS 3D GLOBE ENGINE
+// MAIN THREE.JS 3D GLOBE ENGINE (60 FPS MOBILE-OPTIMIZED)
 // ============================================================================
 export class Globe3D {
   constructor(canvas, worldData) {
     this.canvas = canvas;
     this.worldData = worldData;
 
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance'
+    });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
 
@@ -167,6 +114,13 @@ export class Globe3D {
 
     this.raycaster = new THREE.Raycaster();
     this.clockTime = 0;
+    this.quality = 'high';
+    this.viewportW = 1;
+    this.viewportH = 1;
+    this._rectLeft = 0;
+    this._rectTop = 0;
+    this._rectW = 1;
+    this._rectH = 1;
 
     // Camera state
     this.cam = {
@@ -199,18 +153,28 @@ export class Globe3D {
     this.fxGroup = new THREE.Group();
     this.scene.add(this.earthGroup, this.structGroup, this.arcGroup, this.projGroup, this.fxGroup);
 
+    // Pooled GPU-friendly explosion system (ZERO dynamic PointLights!)
+    this.explosionMgr = new ExplosionManager(this.fxGroup);
+
     this.projMeshes = new Map();
-    this.explosions = [];
     this.structNodes = new Map(); // countryId -> Group
     this.lastArcKey = '';
+    this.onBannerUpdate = null;
+    this._lastTelemetry = null;
+
+    // Reusable collections for zero-alloc per-frame syncs
+    this._activeStructIds = new Set();
+    this._aliveProjIds = new Set();
+    this._bgTopIds = new Array(SMOOTH_BG_STRUCT_CAP).fill(null);
+    this._bgTopDots = new Float32Array(SMOOTH_BG_STRUCT_CAP);
 
     this._buildLightsAndSpace();
     this._buildEarth();
-    this.resize();
+    this.setQuality('high');
   }
 
   _buildLightsAndSpace() {
-    // Rich orbital sunlight + cool blue space fill
+    // Exactly 3 static scene lights created once at startup (ZERO dynamic PointLights)
     const ambient = new THREE.HemisphereLight(0xbbe6ff, 0x16253b, 0.95);
     this.scene.add(ambient);
 
@@ -222,8 +186,8 @@ export class Globe3D {
     rimLight.position.set(-4, -2, -4);
     this.scene.add(rimLight);
 
-    // 3D Starfield (1,800 crisp stars)
-    const count = 1800;
+    // 3D Starfield (1,600 crisp stars)
+    const count = 1600;
     const pos = new Float32Array(count * 3);
     const col = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
@@ -249,8 +213,8 @@ export class Globe3D {
   _buildEarth() {
     const { albedoTexture, bumpTexture, roughTexture, cloudTexture } = this.worldData.textures;
 
-    // 1. Primary 3D Shaded Earth Sphere
-    const earthGeo = new THREE.SphereGeometry(1.0, 96, 64);
+    // 1. Primary 3D Shaded Earth Sphere (64x48: crisp curvature at half the vertex cost)
+    const earthGeo = new THREE.SphereGeometry(1.0, 64, 48);
     const earthMat = new THREE.MeshStandardMaterial({
       map: albedoTexture,
       bumpMap: bumpTexture,
@@ -262,8 +226,8 @@ export class Globe3D {
     this.earthMesh = new THREE.Mesh(earthGeo, earthMat);
     this.earthGroup.add(this.earthMesh);
 
-    // 2. Soft Drifting 3D Cloud Layer
-    const cloudGeo = new THREE.SphereGeometry(1.012, 64, 48);
+    // 2. Soft Drifting 3D Cloud Layer (40x28 segments for mobile GPU efficiency)
+    const cloudGeo = new THREE.SphereGeometry(1.012, 40, 28);
     const cloudMat = new THREE.MeshLambertMaterial({
       map: cloudTexture,
       transparent: true,
@@ -273,8 +237,8 @@ export class Globe3D {
     this.cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
     this.earthGroup.add(this.cloudMesh);
 
-    // 3. Custom GLSL Atmospheric Fresnel Glow Halo (soft NASA-style orbital fade!)
-    const atmosGeo = new THREE.SphereGeometry(1.09, 64, 48);
+    // 3. Custom GLSL Atmospheric Fresnel Glow Halo (fixed soft NASA orbital fade)
+    const atmosGeo = new THREE.SphereGeometry(1.09, 40, 28);
     const atmosMat = new THREE.ShaderMaterial({
       vertexShader: `
         varying vec3 vNormal;
@@ -303,8 +267,8 @@ export class Globe3D {
     });
     this.earthGroup.add(new THREE.Mesh(atmosGeo, atmosMat));
 
-    // Subtle front-side atmospheric horizon scatter rim
-    const rimGeo = new THREE.SphereGeometry(1.006, 64, 48);
+    // 4. Subtle front-side atmospheric horizon scatter rim
+    const rimGeo = new THREE.SphereGeometry(1.006, 40, 28);
     const rimMat = new THREE.ShaderMaterial({
       vertexShader: `
         varying vec3 vNormal;
@@ -333,21 +297,37 @@ export class Globe3D {
     this.earthGroup.add(new THREE.Mesh(rimGeo, rimMat));
   }
 
+  setQuality(mode = 'high') {
+    this.quality = mode === 'smooth' ? 'smooth' : 'high';
+    const dpr = window.devicePixelRatio || 1;
+    const maxDpr = this.quality === 'smooth' ? 1.45 : 2.0;
+    this.renderer.setPixelRatio(Math.min(dpr, maxDpr));
+    if (this.cloudMesh) this.cloudMesh.visible = true;
+    this.resize();
+  }
+
   resize() {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    this.camera.aspect = w / Math.max(1, h);
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    this.viewportW = w;
+    this.viewportH = h;
+    this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+
+    const rect = this.canvas.getBoundingClientRect();
+    this._rectLeft = rect.left;
+    this._rectTop = rect.top;
+    this._rectW = rect.width || w;
+    this._rectH = rect.height || h;
   }
 
   pickCountryAtClient(clientX, clientY) {
-    const rect = this.canvas.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((clientX - rect.left) / rect.width) * 2 - 1,
-      -((clientY - rect.top) / rect.height) * 2 + 1
+    _ndc.set(
+      ((clientX - this._rectLeft) / this._rectW) * 2 - 1,
+      -((clientY - this._rectTop) / this._rectH) * 2 + 1
     );
-    this.raycaster.setFromCamera(ndc, this.camera);
+    this.raycaster.setFromCamera(_ndc, this.camera);
     const hits = this.raycaster.intersectObject(this.earthMesh, false);
     if (!hits.length || !hits[0].uv) return null;
     const uv = hits[0].uv;
@@ -370,6 +350,7 @@ export class Globe3D {
     this.cam.velLon = 0;
     this.cam.velLat = 0;
     this.onBannerUpdate = onBannerUpdate;
+    this._lastTelemetry = null;
   }
 
   exitActionCam() {
@@ -384,22 +365,71 @@ export class Globe3D {
     this.cam.mode = 'orbit';
     this.cam.followProj = null;
     this.cam.holdTimer = 0;
+    this._lastTelemetry = null;
     return true;
   }
 
-  // Sync 3D Strategic Structures on relevant countries (selected, player, war enemies, zoomed-in)
+  // Sync detailed 3D Strategic Structures on relevant countries (zero per-frame allocations)
   syncStructures(gameState) {
-    const activeIds = new Set();
-    const pNation = gameState.nations[gameState.playerId];
-    const closeZoom = this.cam.dist < 1.85;
+    const activeIds = this._activeStructIds;
+    activeIds.clear();
 
     if (gameState.started) {
+      const pNation = gameState.nations[gameState.playerId];
+      const closeZoom = this.cam.dist < 1.85;
+      const isSmooth = this.quality === 'smooth';
+      const countries = gameState.countryList || Object.values(gameState.countries);
+
       if (gameState.selectedId) activeIds.add(gameState.selectedId);
-      for (const c of Object.values(gameState.countries)) {
+      if (this.cam.followProj?.targetId) activeIds.add(this.cam.followProj.targetId);
+
+      // Reset top-N nearest background structure tracking for Smooth mobile mode
+      let bgCount = 0;
+      if (closeZoom && isSmooth) {
+        _camDir.copy(this.camera.position).normalize();
+        for (let k = 0; k < SMOOTH_BG_STRUCT_CAP; k++) {
+          this._bgTopIds[k] = null;
+          this._bgTopDots[k] = -2;
+        }
+      }
+
+      for (let i = 0; i < countries.length; i++) {
+        const c = countries[i];
         if (c.owner === gameState.playerId || (pNation && pNation.enemies.has(c.owner))) {
           activeIds.add(c.id);
         } else if (closeZoom && c.tier >= 2) {
-          activeIds.add(c.id);
+          if (!isSmooth) {
+            activeIds.add(c.id);
+          } else {
+            // Keep only the nearest 6 non-war background countries facing the camera
+            const dot = c.centerVec.dot(_camDir);
+            if (dot > 0.25) {
+              if (bgCount < SMOOTH_BG_STRUCT_CAP) {
+                this._bgTopIds[bgCount] = c.id;
+                this._bgTopDots[bgCount] = dot;
+                bgCount++;
+              } else {
+                let minIdx = 0;
+                let minDot = this._bgTopDots[0];
+                for (let k = 1; k < SMOOTH_BG_STRUCT_CAP; k++) {
+                  if (this._bgTopDots[k] < minDot) {
+                    minDot = this._bgTopDots[k];
+                    minIdx = k;
+                  }
+                }
+                if (dot > minDot) {
+                  this._bgTopIds[minIdx] = c.id;
+                  this._bgTopDots[minIdx] = dot;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (closeZoom && isSmooth) {
+        for (let k = 0; k < bgCount; k++) {
+          if (this._bgTopIds[k]) activeIds.add(this._bgTopIds[k]);
         }
       }
     }
@@ -418,147 +448,37 @@ export class Globe3D {
       if (!c) continue;
       let grp = this.structNodes.get(cid);
       if (!grp) {
-        grp = this._createCountryStructGroup(c);
+        grp = createCountryStructGroup(c);
         this.structGroup.add(grp);
         this.structNodes.set(cid, grp);
       }
-      this._updateCountryStructGroup(grp, c, gameState);
+      updateCountryStructGroup(grp, c, gameState, this.clockTime);
     }
   }
 
-  _createCountryStructGroup(c) {
-    const grp = new THREE.Group();
-    const makeNode = (key) => {
-      const node = new THREE.Group();
-      orientToNormal(node, c.structures[key].pos, 1.003);
-      if (key === 'sam') {
-        const dome = new THREE.Mesh(GEO.dome, MAT.samCyan);
-        dome.name = 'body';
-        node.add(dome);
-        const dish = new THREE.Mesh(GEO.dish, MAT.steel);
-        dish.position.y = 0.011;
-        dish.rotation.z = 0.45;
-        dish.name = 'spinner';
-        node.add(dish);
-        const pulse = new THREE.Mesh(GEO.ring, MAT.samRing);
-        pulse.rotation.x = -Math.PI * 0.5;
-        pulse.position.y = 0.002;
-        pulse.name = 'pulse';
-        node.add(pulse);
-      } else if (key === 'base') {
-        const b = new THREE.Mesh(GEO.bunker, MAT.baseOrange);
-        b.position.y = 0.004;
-        b.name = 'body';
-        node.add(b);
-      } else if (key === 'ind') {
-        const s = new THREE.Mesh(GEO.siloTube, MAT.siloGold);
-        s.position.y = 0.0075;
-        s.name = 'body';
-        node.add(s);
-        const r = new THREE.Mesh(GEO.siloRing, MAT.steel);
-        r.rotation.x = Math.PI * 0.5;
-        r.position.y = 0.014;
-        node.add(r);
-      } else {
-        const b = new THREE.Mesh(GEO.hqBase, MAT.hqWhite);
-        b.position.y = 0.007;
-        b.name = 'body';
-        node.add(b);
-        const sp = new THREE.Mesh(GEO.hqSpire, MAT.hqWhite);
-        sp.position.y = 0.022;
-        sp.name = 'spire';
-        node.add(sp);
-        const br = new THREE.Mesh(GEO.ring, MAT.breachRing);
-        br.rotation.x = -Math.PI * 0.5;
-        br.position.y = 0.004;
-        br.visible = false;
-        br.name = 'breachRing';
-        node.add(br);
-      }
-      const lock = new THREE.Mesh(GEO.ring, MAT.lockRing);
-      lock.rotation.x = -Math.PI * 0.5;
-      lock.position.y = 0.003;
-      lock.scale.setScalar(1.35);
-      lock.visible = false;
-      lock.name = 'lockRing';
-      node.add(lock);
-
-      node.userData.key = key;
-      grp.add(node);
-    };
-    makeNode('sam');
-    makeNode('base');
-    makeNode('ind');
-    makeNode('hq');
-    return grp;
-  }
-
-  _updateCountryStructGroup(grp, c, gameState) {
-    const isSel = gameState.selectedId === c.id;
-    const jammed = gameState.simTime < c.samJammedUntil;
-    const breached = gameState.isBreached(c);
-
-    for (const node of grp.children) {
-      const k = node.userData.key;
-      const st = c.structures[k];
-      const alive = st.hp > 5;
-      const body = node.getObjectByName('body');
-      const spinner = node.getObjectByName('spinner');
-      const pulse = node.getObjectByName('pulse');
-      const spire = node.getObjectByName('spire');
-      const br = node.getObjectByName('breachRing');
-      const lk = node.getObjectByName('lockRing');
-
-      if (body) {
-        body.scale.y = alive ? 1.0 : 0.25;
-        if (k === 'sam') body.material = !alive ? MAT.ruin : jammed ? MAT.samJammed : MAT.samCyan;
-        else if (k === 'base') body.material = !alive ? MAT.ruin : MAT.baseOrange;
-        else if (k === 'ind') body.material = !alive ? MAT.ruin : MAT.siloGold;
-        else body.material = !alive ? MAT.ruin : MAT.hqWhite;
-      }
-      if (spinner) {
-        spinner.visible = alive && !jammed;
-        spinner.rotation.y = this.clockTime * 2.6;
-      }
-      if (pulse) {
-        pulse.visible = alive && !jammed;
-        const p = (this.clockTime * 0.9) % 1;
-        pulse.scale.setScalar(0.8 + p * 1.9);
-      }
-      if (spire) spire.visible = alive;
-      if (br) {
-        br.visible = breached && c.owner !== gameState.playerId;
-        br.scale.setScalar(1.25 + Math.sin(this.clockTime * 7) * 0.25);
-      }
-      if (lk) {
-        lk.visible = isSel && gameState.manualStruct === k;
-        lk.rotation.z = this.clockTime * 2.2;
-      }
-    }
-  }
-
-  // Sync glowing 3D Diplomatic & War Arcs for the selected country
+  // Sync glowing 3D Diplomatic & War Arcs strictly when selection/ownership/alliances change
   syncArcs(gameState) {
     const selId = gameState.selectedId;
-    const key = selId ? `${selId}:${gameState.countries[selId]?.owner}:${gameState.simTime | 0}` : '';
+    const sc = selId ? gameState.countries[selId] : null;
+    const sn = sc ? gameState.nations[sc.owner] : null;
+    const key = (selId && sc && sn)
+      ? `${selId}:${sc.owner}:${sn.allies.size}:${sn.enemies.size}`
+      : '';
+
     if (key === this.lastArcKey) return;
     this.lastArcKey = key;
 
     while (this.arcGroup.children.length) {
       const m = this.arcGroup.children.pop();
       m.geometry?.dispose();
-      m.material?.dispose();
     }
-    if (!selId || !gameState.countries[selId]) return;
-    const sc = gameState.countries[selId];
-    const sn = gameState.nations[sc.owner];
-    if (!sn) return;
+    if (!selId || !sc || !sn) return;
 
-    const addArc = (targetId, color, peak) => {
+    const addArc = (targetId, mat, peak) => {
       const tc = gameState.countries[targetId];
       if (!tc || !gameState.nations[targetId]?.alive) return;
       const pts = [];
-      const steps = 28;
+      const steps = 24;
       for (let i = 0; i <= steps; i++) {
         const t = i / steps;
         const v = new THREE.Vector3().copy(sc.centerVec).lerp(tc.centerVec, t).normalize();
@@ -566,154 +486,136 @@ export class Globe3D {
         pts.push(v);
       }
       const curve = new THREE.CatmullRomCurve3(pts);
-      const geo = new THREE.TubeGeometry(curve, 24, 0.0032, 5, false);
-      const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.65 });
+      const geo = new THREE.TubeGeometry(curve, 22, 0.0032, 5, false);
       this.arcGroup.add(new THREE.Mesh(geo, mat));
     };
 
     let count = 0;
     for (const aid of sn.allies) {
       if (count++ > 8) break;
-      addArc(aid, 0x38bdf8, 0.16);
+      addArc(aid, ARC_MAT_ALLY, 0.16);
     }
     for (const eid of sn.enemies) {
-      addArc(eid, 0xef4444, 0.11);
+      addArc(eid, ARC_MAT_WAR, 0.11);
     }
   }
 
-  // Sync 3D Projectiles, Trails, and SAM Interceptors
+  // Sync 3D Projectiles, Pre-allocated Trail Buffers, and SAM Interceptors
   syncProjectiles(projectiles) {
-    const aliveSet = new Set(projectiles.map(p => p.id));
+    const aliveSet = this._aliveProjIds;
+    aliveSet.clear();
+    for (let i = 0; i < projectiles.length; i++) {
+      aliveSet.add(projectiles[i].id);
+    }
+
     for (const [id, rec] of this.projMeshes.entries()) {
       if (!aliveSet.has(id)) {
         this.projGroup.remove(rec.mesh);
-        if (rec.trail) { this.projGroup.remove(rec.trail); rec.trail.geometry.dispose(); rec.trail.material.dispose(); }
-        if (rec.interceptor) this.projGroup.remove(rec.interceptor);
+        if (rec.trail) {
+          this.projGroup.remove(rec.trail);
+          rec.trailGeo.dispose();
+        }
+        if (rec.interceptor) {
+          this.projGroup.remove(rec.interceptor);
+        }
         this.projMeshes.delete(id);
       }
     }
 
-    for (const p of projectiles) {
+    for (let i = 0; i < projectiles.length; i++) {
+      const p = projectiles[i];
       let rec = this.projMeshes.get(p.id);
-      if (!rec) {
-        let mesh;
-        if (p.wid === 'rocket' || p.wid === 'hypersonic') mesh = createRocketMesh(p.wid === 'hypersonic');
-        else if (p.wid === 'jets') mesh = createJetSquadronMesh();
-        else if (p.wid === 'soldiers') mesh = createSoldiersMesh(p.isPlayer);
-        else if (p.wid === 'drones') mesh = createDroneSwarmMesh();
-        else mesh = createCyberOrbMesh(p.wid === 'covert');
 
+      if (!rec) {
+        const mesh = createWeaponMesh(p.wid, p.isPlayer);
         this.projGroup.add(mesh);
-        const trailCol = p.wid === 'hypersonic' ? 0xf43f5e :
-                         p.wid === 'rocket' ? 0xf97316 :
-                         p.wid === 'jets' ? 0xe2e8f0 :
-                         p.wid === 'cyber' ? 0x38bdf8 :
-                         p.wid === 'soldiers' ? 0x10b981 : 0xfacc15;
-        const trailMat = new THREE.LineBasicMaterial({ color: trailCol, transparent: true, opacity: 0.85 });
+
+        // Pre-allocate Float32Array(36 * 3) ONCE per projectile — never call setFromPoints()!
+        const trailPositions = new Float32Array(MAX_TRAIL_PTS * 3);
         const trailGeo = new THREE.BufferGeometry();
-        const trail = new THREE.Line(trailGeo, trailMat);
+        const trailPosAttr = new THREE.BufferAttribute(trailPositions, 3);
+        trailPosAttr.setUsage(THREE.DynamicDrawUsage);
+        trailGeo.setAttribute('position', trailPosAttr);
+        trailGeo.setDrawRange(0, 0);
+
+        const trail = new THREE.Line(trailGeo, getSharedTrailMaterial(p.wid));
+        trail.frustumCulled = false;
         this.projGroup.add(trail);
 
-        rec = { mesh, trail, interceptor: null };
+        rec = {
+          mesh,
+          trail,
+          trailGeo,
+          trailPosAttr,
+          trailPositions,
+          interceptor: null
+        };
         this.projMeshes.set(p.id, rec);
       }
 
-      // Position & orient 3D model along flight vector!
+      // Position & orient 3D weapon model along flight vector (zero allocations)
       rec.mesh.position.copy(p.pos);
-      const lookAhead = p.pos.clone().add(p.velDir);
+      _tmpA.copy(p.pos).add(p.velDir);
       rec.mesh.up.copy(p.pos).normalize();
-      rec.mesh.lookAt(lookAhead);
+      rec.mesh.lookAt(_tmpA);
 
-      if (p.wid === 'rocket' || p.wid === 'hypersonic') {
-        const fl = rec.mesh.getObjectByName('flame');
-        if (fl) fl.scale.y = 0.8 + Math.random() * 0.55;
-      } else if (p.wid === 'drones') {
-        for (const ch of rec.mesh.children) {
-          const a = this.clockTime * 8 + ch.userData.phase;
-          ch.position.set(Math.cos(a) * 0.015, Math.sin(a * 1.6) * 0.008, Math.sin(a) * 0.015);
+      // Animate flames, plasma cones, tank cannons, jet banking, drone swarm, EMP rings
+      animateWeaponMesh(rec.mesh, p.wid, this.clockTime, p.t);
+
+      // Update pre-allocated trail buffer in place
+      const trailPts = p.trail;
+      const total = trailPts.length;
+      if (total >= 2) {
+        const count = total > MAX_TRAIL_PTS ? MAX_TRAIL_PTS : total;
+        const startIdx = total - count;
+        const arr = rec.trailPositions;
+        for (let k = 0; k < count; k++) {
+          const pt = trailPts[startIdx + k];
+          const o = k * 3;
+          arr[o] = pt.x;
+          arr[o + 1] = pt.y;
+          arr[o + 2] = pt.z;
         }
-      } else if (p.wid === 'jets') {
-        rec.mesh.rotateZ(Math.sin(p.t * Math.PI * 2) * 0.28);
+        rec.trailPosAttr.needsUpdate = true;
+        rec.trailGeo.setDrawRange(0, count);
+      } else {
+        rec.trailGeo.setDrawRange(0, 0);
       }
 
-      // Update trail vertices
-      if (p.trail.length >= 2) {
-        rec.trail.geometry.setFromPoints(p.trail);
-      }
-
-      // SAM Interceptor missile visual!
+      // Detailed SAM Interceptor missile visual
       if (p.iLaunched && p.iPos) {
         if (!rec.interceptor) {
-          const im = new THREE.Mesh(GEO.spark, MAT.samCyan);
-          im.scale.setScalar(1.8);
+          const im = createInterceptorMesh();
           this.projGroup.add(im);
           rec.interceptor = im;
         }
         rec.interceptor.position.copy(p.iPos);
+        rec.interceptor.up.copy(p.iPos).normalize();
+        rec.interceptor.lookAt(p.pos);
+        const iud = rec.interceptor.userData;
+        if (iud && iud.flame) {
+          const fl = 0.85 + 0.35 * Math.sin(this.clockTime * 72);
+          iud.flame.scale.set(1, 1, fl);
+          if (iud.glow) iud.glow.scale.setScalar(0.015 + fl * 0.005);
+        }
       }
     }
   }
 
-  spawnExplosion(pos, colorHex, big = false) {
-    const grp = new THREE.Group();
-    orientToNormal(grp, pos, pos.length());
-
-    const shock = new THREE.Mesh(GEO.shockTorus, new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.95 }));
-    shock.rotation.x = Math.PI * 0.5;
-    grp.add(shock);
-
-    const ball = new THREE.Mesh(GEO.fireball, new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.9 }));
-    grp.add(ball);
-
-    const light = new THREE.PointLight(colorHex, big ? 4.5 : 2.5, 0.8);
-    light.position.y = 0.03;
-    grp.add(light);
-
-    const sparks = [];
-    const sparkMat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 1 });
-    for (let i = 0; i < (big ? 16 : 10); i++) {
-      const sp = new THREE.Mesh(GEO.spark, sparkMat);
-      const a = Math.random() * Math.PI * 2;
-      const spd = (big ? 0.14 : 0.09) * (0.4 + Math.random() * 0.8);
-      sp.userData.vel = new THREE.Vector3(Math.cos(a) * spd, 0.06 + Math.random() * 0.12, Math.sin(a) * spd);
-      grp.add(sp);
-      sparks.push(sp);
-    }
-
-    this.fxGroup.add(grp);
-    this.explosions.push({ grp, shock, ball, light, sparks, sparkMat, age: 0, dur: big ? 1.15 : 0.85, big });
+  spawnExplosion(pos, colorHex, style) {
+    const resolvedStyle = typeof style === 'boolean'
+      ? (style ? 'big' : 'medium')
+      : (style || 'medium');
+    this.explosionMgr.spawn(pos, colorHex, resolvedStyle);
   }
 
   update(dt, gameState, isDragging) {
     this.clockTime += dt;
-    this.cloudMesh.rotation.y += dt * 0.008;
-
-    // Update 3D explosions
-    for (let i = this.explosions.length - 1; i >= 0; i--) {
-      const e = this.explosions[i];
-      e.age += dt;
-      const t = e.age / e.dur;
-      if (t >= 1) {
-        this.fxGroup.remove(e.grp);
-        e.shock.material.dispose();
-        e.ball.material.dispose();
-        e.sparkMat.dispose();
-        this.explosions.splice(i, 1);
-        continue;
-      }
-      const s = e.big ? 1 + t * 5.2 : 0.8 + t * 3.0;
-      e.shock.scale.setScalar(s);
-      e.shock.material.opacity = Math.max(0, 1 - t);
-      e.ball.scale.setScalar((e.big ? 1.4 : 0.9) * Math.sin(Math.min(1, t * 1.4) * Math.PI));
-      e.ball.material.opacity = Math.max(0, 1 - t * 1.35);
-      e.light.intensity = (e.big ? 4.5 : 2.5) * (1 - t);
-      e.sparkMat.opacity = Math.max(0, 1 - t);
-      for (const sp of e.sparks) {
-        sp.position.addScaledVector(sp.userData.vel, dt);
-        sp.userData.vel.y -= dt * 0.12;
-      }
+    if (this.cloudMesh && this.cloudMesh.visible) {
+      this.cloudMesh.rotation.y += dt * 0.008;
     }
 
+    this.explosionMgr.update(dt);
     this._updateCamera(dt, gameState, isDragging);
     this.syncStructures(gameState);
     this.syncArcs(gameState);
@@ -729,8 +631,8 @@ export class Globe3D {
     if (c.mode !== 'orbit' && c.followProj) {
       if (c.holdTimer > 0) {
         c.holdTimer -= dt;
-        const out = c.holdPos.clone().normalize();
-        c.pos.copy(c.holdPos).addScaledVector(out, (0.95 - c.holdTimer) * 0.14);
+        _tmpA.copy(c.holdPos).normalize();
+        c.pos.copy(c.holdPos).addScaledVector(_tmpA, (0.95 - c.holdTimer) * 0.14);
         c.lookAt.copy(c.holdLook);
         c.up.copy(c.holdUp);
         if (c.holdTimer <= 0) {
@@ -739,54 +641,79 @@ export class Globe3D {
         }
       } else {
         const p = c.followProj;
-        const radial = p.pos.clone().normalize();
-        const toEnd = p.endVec.clone().sub(p.startVec);
-        const tang = toEnd.clone().addScaledVector(radial, -toEnd.dot(radial));
-        const hFwd = tang.lengthSq() > 1e-5 ? tang.normalize() : getSurfaceBasis(radial).east;
-        const side = new THREE.Vector3().crossVectors(hFwd, radial).normalize();
-        const surfaceAhead = radial.clone().lerp(p.endVec, 0.44).normalize().multiplyScalar(1.006);
-        const tName = gameState.countries[p.targetId]?.name || '';
+        _radial.copy(p.pos).normalize();
+        _toEnd.subVectors(p.endVec, p.startVec);
+        _tang.copy(_toEnd).addScaledVector(_radial, -_toEnd.dot(_radial));
 
-        let dPos, dLook, dUp = radial.clone(), dFov = 54, label = '';
+        if (_tang.lengthSq() > 1e-5) {
+          _hFwd.copy(_tang).normalize();
+        } else {
+          surfaceBasisInto(_radial, _basisEast, _basisNorth, _basisUp);
+          _hFwd.copy(_basisEast);
+        }
+        _side.crossVectors(_hFwd, _radial).normalize();
+        _surfAhead.copy(_radial).lerp(p.endVec, 0.44).normalize().multiplyScalar(1.006);
+
+        const tName = gameState.countries[p.targetId]?.name || '';
+        _dUp.copy(_radial);
+        let dFov = 54;
+        let label = '';
+
         if (c.mode === 'rocket') {
           const km = Math.max(5, Math.round((p.pos.length() - 1.006) * 1450));
           const mach = (p.wid === 'hypersonic' ? 18.4 : 11.2 + Math.sin(p.t * Math.PI) * 4.8).toFixed(1);
-          dPos = p.pos.clone().addScaledVector(hFwd, -0.34).addScaledVector(radial, 0.24).addScaledVector(side, 0.13);
-          dLook = p.pos.clone().lerp(surfaceAhead, 0.50);
+          _dPos.copy(p.pos)
+            .addScaledVector(_hFwd, -0.34)
+            .addScaledVector(_radial, 0.24)
+            .addScaledVector(_side, 0.13);
+          _dLook.copy(p.pos).lerp(_surfAhead, 0.50);
           dFov = 56;
           label = `${km} KM • M${mach} → ${tName}`;
         } else if (c.mode === 'jet') {
           const bank = Math.sin(p.t * Math.PI * 2) * 0.15;
-          dPos = p.pos.clone().addScaledVector(hFwd, -0.20).addScaledVector(radial, 0.11).addScaledVector(side, 0.08);
-          dLook = p.pos.clone().lerp(p.endVec.clone().multiplyScalar(1.006), 0.45);
-          dUp = radial.clone().addScaledVector(side, bank).normalize();
+          _dPos.copy(p.pos)
+            .addScaledVector(_hFwd, -0.20)
+            .addScaledVector(_radial, 0.11)
+            .addScaledVector(_side, 0.08);
+          _tmpB.copy(p.endVec).multiplyScalar(1.006);
+          _dLook.copy(p.pos).lerp(_tmpB, 0.45);
+          _dUp.copy(_radial).addScaledVector(_side, bank).normalize();
           dFov = 54;
           label = `MACH 2.2 → ${tName}`;
         } else if (c.mode === 'soldiers') {
-          dPos = p.pos.clone().addScaledVector(hFwd, -0.17).addScaledVector(radial, 0.085).addScaledVector(side, 0.10);
-          dLook = p.pos.clone().lerp(p.endVec.clone().multiplyScalar(1.006), 0.56);
+          _dPos.copy(p.pos)
+            .addScaledVector(_hFwd, -0.17)
+            .addScaledVector(_radial, 0.085)
+            .addScaledVector(_side, 0.10);
+          _tmpB.copy(p.endVec).multiplyScalar(1.006);
+          _dLook.copy(p.pos).lerp(_tmpB, 0.56);
           dFov = 48;
           label = `ASSAULT → ${tName}`;
         } else {
-          const tn = p.endVec.clone().normalize();
-          const b = getSurfaceBasis(tn);
+          surfaceBasisInto(p.endVec, _basisEast, _basisNorth, _basisUp);
           const a = this.clockTime * 0.55;
-          dPos = tn.clone().multiplyScalar(1.42).addScaledVector(b.east, Math.cos(a) * 0.14).addScaledVector(b.north, Math.sin(a) * 0.14);
-          dLook = tn.clone().multiplyScalar(1.008);
-          dUp = b.north;
+          _dPos.copy(_basisUp).multiplyScalar(1.42)
+            .addScaledVector(_basisEast, Math.cos(a) * 0.14)
+            .addScaledVector(_basisNorth, Math.sin(a) * 0.14);
+          _dLook.copy(_basisUp).multiplyScalar(1.008);
+          _dUp.copy(_basisNorth);
           dFov = 42;
           label = `LOCKED → ${tName}`;
         }
 
         const bl = 1 - Math.exp(-dt * 8.0);
-        c.pos.lerp(dPos, bl);
-        c.lookAt.lerp(dLook, bl);
-        c.up.lerp(dUp, bl).normalize();
+        c.pos.lerp(_dPos, bl);
+        c.lookAt.lerp(_dLook, bl);
+        c.up.lerp(_dUp, bl).normalize();
         c.fov += (dFov - c.fov) * bl;
-        if (this.onBannerUpdate) this.onBannerUpdate(label);
+
+        if (this.onBannerUpdate && label !== this._lastTelemetry) {
+          this._lastTelemetry = label;
+          this.onBannerUpdate(label);
+        }
       }
     } else {
-      // Smooth Direct 1:1 Orbital Trackball with Natural Inertia!
+      // Smooth Direct 1:1 Orbital Trackball with Natural Inertia
       if (!gameState.started && !isDragging && c.targetLon === null) {
         c.lon += dt * 5.0;
       }
@@ -796,7 +723,8 @@ export class Globe3D {
         c.lon += dLo * s;
         c.lat += (c.targetLat - c.lat) * s;
         if (Math.abs(dLo) < 0.2 && Math.abs(c.targetLat - c.lat) < 0.2) {
-          c.targetLon = null; c.targetLat = null;
+          c.targetLon = null;
+          c.targetLat = null;
         }
       } else if (!isDragging) {
         c.lon += c.velLon * dt;
@@ -807,11 +735,11 @@ export class Globe3D {
       }
       c.dist += (c.targetDist - c.dist) * (1 - Math.exp(-dt * 10));
 
-      const dPos = latLonToVec3(c.lat, c.lon, c.dist);
+      latLonToVec3Into(c.lat, c.lon, c.dist, _dPos);
       const bl = 1 - Math.exp(-dt * 16);
-      c.pos.lerp(dPos, bl);
-      c.lookAt.lerp(new THREE.Vector3(0, 0, 0), bl);
-      c.up.lerp(new THREE.Vector3(0, 1, 0), bl).normalize();
+      c.pos.lerp(_dPos, bl);
+      c.lookAt.lerp(_zeroVec, bl);
+      c.up.lerp(_yUp, bl).normalize();
       c.fov += (45 - c.fov) * bl;
     }
 
@@ -830,17 +758,18 @@ export class Globe3D {
     }
   }
 
-  // Project a 3D world point to 2D screen coordinates (for crisp HTML floating markers/damage pops)
-  projectToScreen(vec3) {
-    const camPos = this.camera.position;
-    // Check horizon visibility against sphere
+  // Zero-allocation 3D-to-2D screen projection (pass reusable `out` object in hot loops)
+  projectToScreen(vec3, out = null) {
     const r2 = vec3.lengthSq();
-    if (camPos.clone().sub(vec3).dot(vec3) < 0.02 * r2) return null;
-    const p = vec3.clone().project(this.camera);
-    if (p.z > 1) return null;
-    return {
-      x: (p.x * 0.5 + 0.5) * window.innerWidth,
-      y: (-p.y * 0.5 + 0.5) * window.innerHeight
-    };
+    _tmpA.subVectors(this.camera.position, vec3);
+    if (_tmpA.dot(vec3) < 0.02 * r2) return null;
+
+    _projTmp.copy(vec3).project(this.camera);
+    if (_projTmp.z > 1) return null;
+
+    const target = out || { x: 0, y: 0 };
+    target.x = (_projTmp.x * 0.5 + 0.5) * this.viewportW;
+    target.y = (-_projTmp.y * 0.5 + 0.5) * this.viewportH;
+    return target;
   }
 }

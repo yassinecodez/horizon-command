@@ -18,6 +18,10 @@
   <!-- Floating 3D-Projected Labels & Combat Hit Pops -->
   <div id="overlayLayer" class="overlay-layer"></div>
 
+  <!-- GPU-Only Screen Feedback Vignettes (pointer-events: none) -->
+  <div id="dangerVignette" class="danger-vignette" aria-hidden="true"></div>
+  <div id="impactFlash" class="impact-flash" aria-hidden="true"></div>
+
   <!-- Desktop Hover Tooltip -->
   <div id="hoverTip" class="hover-tip hidden"></div>
 
@@ -64,7 +68,10 @@
       </div>
       <button id="btnStartPlay" class="btn-deploy">DEPLOY ▶</button>
     </div>
-    <div id="quickPickRow" class="quick-picks"></div>
+    <div class="start-pick-bar">
+      <button id="btnStartSearch" class="search-trigger" aria-label="Search all countries" title="Search all 175 countries">🔍</button>
+      <div id="quickPickRow" class="quick-picks"></div>
+    </div>
   </div>
 
   <!-- ACTIVE GAME: Minimal Top Resource HUD -->
@@ -72,20 +79,23 @@
     <div class="res-pill glass">
       <button id="btnFocusHome" class="home-btn" title="Center on Homeland">
         <span class="dot-green"></span>
-        <span id="hudName">Morocco</span>
+        <span id="hudName" class="hud-name">Morocco</span>
       </button>
       <span class="sep">|</span>
-      <span class="res green">🗺 <b id="hudCount">1</b></span>
+      <span class="res green">🗺<b id="hudCount">1</b></span>
       <span class="res amber">$<b id="hudFunds">275</b></span>
-      <span class="res white">⚔ <b id="hudTroops">175</b></span>
+      <span class="res white">⚔<b id="hudTroops">175</b></span>
       <span class="res sky">⚡<b id="hudTech">38</b></span>
     </div>
 
-    <div class="ctrl-pill glass">
-      <button id="btnAlliances" class="icon-btn" title="Alliances &amp; Powers">🤝</button>
-      <button id="btnCamToggle" class="icon-btn cam-on" title="Cinematic Action Cameras">🎥 ON</button>
-      <button id="btnSpeed" class="icon-btn mono" title="Game Speed">1x</button>
-      <button id="btnSound" class="icon-btn" title="Audio">🔊</button>
+    <div class="hud-right-group">
+      <div id="fpsBadge" class="fps-badge glass hidden">60 FPS</div>
+      <div class="ctrl-pill glass">
+        <button id="btnSearch" class="icon-btn" aria-label="Find Country" title="Find Country">🔍</button>
+        <button id="btnAlliances" class="icon-btn" aria-label="Alliances &amp; Powers" title="Alliances &amp; Powers">🤝</button>
+        <button id="btnSpeed" class="icon-btn mono" aria-label="Game Speed" title="Game Speed">1x</button>
+        <button id="btnSettings" class="icon-btn" aria-label="Settings &amp; Graphics" title="Settings &amp; Graphics">⚙</button>
+      </div>
     </div>
   </header>
 
@@ -102,7 +112,7 @@
         <span id="dockColor" class="dock-dot"></span>
         <span id="dockName" class="dock-name">Spain</span>
         <span id="dockOwner" class="dock-owner"></span>
-        <span id="dockStatus" class="badge">FORTIFIED</span>
+        <span id="dockStatus" class="badge">⚡ BREAK SAM</span>
         <span id="dockAllies" class="badge ally hidden">🛡 6</span>
       </div>
       <div class="dock-right">
@@ -115,24 +125,99 @@
     <div id="dockWeapons" class="weapon-grid"></div>
   </section>
 
+  <!-- Quick Settings / Graphics Popover -->
+  <div id="settingsModal" class="popover-backdrop hidden">
+    <div class="popover-card glass" role="dialog" aria-label="Settings">
+      <div class="modal-head">
+        <span>⚙ Command Settings</span>
+        <button id="btnCloseSettings" class="close-btn" aria-label="Close">✕</button>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-label">Graphics Mode</div>
+        <div class="seg-control">
+          <button id="btnQualSmooth" class="seg-btn active" type="button">⚡ Smooth (60 FPS)</button>
+          <button id="btnQualHigh" class="seg-btn" type="button">✨ Ultra</button>
+        </div>
+      </div>
+
+      <div class="settings-grid">
+        <button id="btnCamToggle" class="setting-tile cam-on" type="button">
+          <span class="setting-label">Action Cams</span>
+          <span class="setting-val">🎥 ON</span>
+        </button>
+        <button id="btnSound" class="setting-tile on" type="button">
+          <span class="setting-label">Audio SFX</span>
+          <span class="setting-val">🔊 ON</span>
+        </button>
+        <button id="btnFpsToggle" class="setting-tile" type="button">
+          <span class="setting-label">FPS Counter</span>
+          <span class="setting-val">FPS OFF</span>
+        </button>
+        <button id="btnSettingsSearch" class="setting-tile action" type="button">
+          <span class="setting-label">Jump to Nation</span>
+          <span class="setting-val">🔍 Search</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Country Search Modal (175 Nations Instant Filter) -->
+  <div id="searchModal" class="modal-backdrop hidden">
+    <div class="modal-card glass search-card" role="dialog" aria-label="Find Country">
+      <div class="modal-head">
+        <span>🔍 Find Any Country</span>
+        <button id="btnCloseSearch" class="close-btn" aria-label="Close">✕</button>
+      </div>
+      <div class="search-input-wrap">
+        <input
+          id="searchInput"
+          class="search-input"
+          type="search"
+          placeholder="Morocco, USA, Japan, France..."
+          autocomplete="off"
+          autocorrect="off"
+          spellcheck="false"
+        />
+        <button id="btnClearSearch" class="search-clear hidden" aria-label="Clear search">✕</button>
+      </div>
+      <div id="searchCount" class="search-count">175 nations</div>
+      <div id="searchList" class="search-list"></div>
+    </div>
+  </div>
+
   <!-- Compact Alliances Modal -->
   <div id="diploModal" class="modal-backdrop hidden">
-    <div class="modal-card glass">
+    <div class="modal-card glass" role="dialog" aria-label="Alliances and World Powers">
       <div class="modal-head">
         <span>🤝 Alliances &amp; World Powers</span>
-        <button id="btnCloseDiplo" class="close-btn">✕</button>
+        <button id="btnCloseDiplo" class="close-btn" aria-label="Close">✕</button>
       </div>
       <div id="diploBody" class="modal-body"></div>
     </div>
   </div>
 
-  <!-- Victory / Defeat Modal -->
+  <!-- Victory / Defeat Summary Modal -->
   <div id="endModal" class="modal-backdrop hidden">
-    <div class="modal-card glass end-card">
+    <div class="modal-card glass end-card" role="dialog" aria-label="Campaign Summary">
       <div id="endIcon" class="end-icon">🏆</div>
       <h2 id="endTitle" class="end-title">VICTORY</h2>
       <p id="endDesc" class="end-desc"></p>
-      <button id="btnRestart" class="btn-deploy">PLAY AGAIN</button>
+      <div id="endStats" class="end-stats">
+        <div class="stat-box">
+          <span class="stat-val green" id="statCaptured">0</span>
+          <span class="stat-lbl">🗺 Captured</span>
+        </div>
+        <div class="stat-box">
+          <span class="stat-val amber" id="statStrikes">0</span>
+          <span class="stat-lbl">🚀 Strikes</span>
+        </div>
+        <div class="stat-box">
+          <span class="stat-val sky" id="statIntercepted">0</span>
+          <span class="stat-lbl">🛡 Intercepted</span>
+        </div>
+      </div>
+      <button id="btnRestart" class="btn-deploy end-btn">PLAY AGAIN</button>
     </div>
   </div>
 
