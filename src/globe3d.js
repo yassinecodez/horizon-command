@@ -175,16 +175,45 @@ export class Globe3D {
 
   _buildLightsAndSpace() {
     // Exactly 3 static scene lights created once at startup (ZERO dynamic PointLights)
-    const ambient = new THREE.HemisphereLight(0xbbe6ff, 0x16253b, 0.95);
+    const ambient = new THREE.HemisphereLight(0xcbe8ff, 0x1a273d, 1.05);
     this.scene.add(ambient);
 
-    const sun = new THREE.DirectionalLight(0xfff7ed, 2.1);
-    sun.position.set(5, 3.2, 4.5);
+    const sun = new THREE.DirectionalLight(0xfff5e4, 2.25);
+    sun.position.set(5, 3.4, 4.5);
     this.scene.add(sun);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.55);
-    rimLight.position.set(-4, -2, -4);
+    const rimLight = new THREE.DirectionalLight(0x60a5fa, 0.72);
+    rimLight.position.set(-4.2, -1.8, -4.2);
     this.scene.add(rimLight);
+
+    // Pre-baked lightweight procedural metallic reflection environment (zero per-frame cost!)
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color(0x0b1526);
+      const keyPanel = new THREE.Mesh(
+        new THREE.PlaneGeometry(8, 8),
+        new THREE.MeshBasicMaterial({ color: 0xfff3d6, side: THREE.DoubleSide })
+      );
+      keyPanel.position.set(5, 4, 5);
+      keyPanel.lookAt(0, 0, 0);
+      envScene.add(keyPanel);
+      const coolPanel = new THREE.Mesh(
+        new THREE.PlaneGeometry(10, 6),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide })
+      );
+      coolPanel.position.set(-5, -2, -4);
+      coolPanel.lookAt(0, 0, 0);
+      envScene.add(coolPanel);
+      const envRT = pmrem.fromScene(envScene, 0.04);
+      this.scene.environment = envRT.texture;
+      if ('environmentIntensity' in this.scene) this.scene.environmentIntensity = 0.55;
+      keyPanel.geometry.dispose();
+      keyPanel.material.dispose();
+      coolPanel.geometry.dispose();
+      coolPanel.material.dispose();
+      pmrem.dispose();
+    } catch (_) {}
 
     // 3D Starfield (1,600 crisp stars)
     const count = 1600;

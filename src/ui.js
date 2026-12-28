@@ -42,6 +42,9 @@ export function createUIController(game, callbacks = {}) {
     topHud: $('topHud'),
     btnFocusHome: $('btnFocusHome'),
     hudName: $('hudName'),
+    hudLevelWrap: $('hudLevelWrap'),
+    hudLevel: $('hudLevel'),
+    hudXpFill: $('hudXpFill'),
     hudCount: $('hudCount'),
     hudFunds: $('hudFunds'),
     hudTroops: $('hudTroops'),
@@ -55,11 +58,16 @@ export function createUIController(game, callbacks = {}) {
     commandDock: $('commandDock'),
     dockColor: $('dockColor'),
     dockName: $('dockName'),
+    dockLevelBadge: $('dockLevelBadge'),
     dockOwner: $('dockOwner'),
     dockStatus: $('dockStatus'),
     dockAllies: $('dockAllies'),
     btnDockDiplo: $('btnDockDiplo'),
     btnDockClose: $('btnDockClose'),
+    dockOverallWrap: $('dockOverallWrap'),
+    dockHealthPhase: $('dockHealthPhase'),
+    dockHealthVal: $('dockHealthVal'),
+    dockOverallFill: $('dockOverallFill'),
     dockStructs: $('dockStructs'),
     dockWeapons: $('dockWeapons'),
 
@@ -105,7 +113,7 @@ export function createUIController(game, callbacks = {}) {
     (window.innerWidth <= 900 || 'ontouchstart' in window);
   let qualityMode = callbacks.initialQuality || (isMobileLike ? 'smooth' : 'high');
 
-  const lastHud = { count: null, funds: null, troops: null, tech: null };
+  const lastHud = { count: null, funds: null, troops: null, tech: null, level: null, xpPct: null };
   const quickPickNodes = new Map();
 
   // Cached country list sorted alphabetically for instant search
@@ -145,8 +153,13 @@ export function createUIController(game, callbacks = {}) {
         return { text: hint, tone };
       }
       if (hint && typeof hint === 'object') {
-        const text = hint.text || hint.label || (breached ? '⚔ CAPTURE!' : samUp ? '⚡ BREAK SAM' : '✈ SMASH BASE');
-        const tone = hint.tone || hint.type || hint.cls || (breached ? 'capture' : samUp ? 'sam' : 'strike');
+        const text = hint.badge || hint.text || hint.label || (breached ? '⚔ CAPTURE!' : samUp ? '⚡ BREAK SAM' : '✈ SMASH BASE');
+        const up = String(text).toUpperCase();
+        const inferred = up.includes('CAPTURE') ? 'capture'
+                       : up.includes('SAM') || up.includes('EMP') || up.includes('JAM') ? 'sam'
+                       : up.includes('ALLY') || up.includes('SPLIT') ? 'ally'
+                       : breached ? 'capture' : samUp ? 'sam' : 'strike';
+        const tone = hint.tone || hint.type || hint.cls || inferred;
         return { text, tone };
       }
     }
@@ -155,6 +168,236 @@ export function createUIController(game, callbacks = {}) {
     if (samUp) return { text: '⚡ BREAK SAM', tone: 'sam' };
     if (c.structures.base.hp >= c.structures.base.maxHp * 0.22) return { text: '✈ SMASH BASE', tone: 'strike' };
     return { text: '🚀 HIT SILO', tone: 'strike' };
+  }
+
+  function resolvePlayerProgress(p, ownedCount) {
+    if (typeof game.getPlayerProgress === 'function') {
+      const pr = game.getPlayerProgress();
+      if (pr && typeof pr === 'object') {
+        const level = Math.max(1, Math.round(pr.level ?? pr.lvl ?? pr.commandLevel ?? 1));
+        let pct = null;
+        if (typeof pr.pct === 'number') pct = pr.pct;
+        else if (typeof pr.xpPct === 'number') pct = pr.xpPct;
+        else if (typeof pr.progress === 'number') pct = pr.progress <= 1 ? pr.progress * 100 : pr.progress;
+        else if (typeof pr.xp === 'number' && typeof pr.xpNext === 'number' && pr.xpNext > 0) pct = (pr.xp / pr.xpNext) * 100;
+        else if (typeof pr.xp === 'number' && typeof pr.nextXp === 'number' && pr.nextXp > 0) pct = (pr.xp / pr.nextXp) * 100;
+        if (pct == null || Number.isNaN(pct)) pct = 0;
+        const dmgBonusPct = typeof pr.dmgBonusPct === 'number' ? pr.dmgBonusPct : (level - 1) * 8;
+        return {
+          level,
+          pct: Math.max(0, Math.min(100, Math.round(pct))),
+          dmgBonusPct,
+          title: pr.rank || pr.title || (dmgBonusPct > 0 ? `+${dmgBonusPct}% Power` : '')
+        };
+      }
+    }
+    const st = game.stats || {};
+    const unlockedExtra = ['cyber', 'rocket', 'covert', 'hypersonic'].filter((k) => p?.unlocked?.[k]).length;
+    const xp = Math.max(0, Math.max(0, (ownedCount || 1) - 1) * 45 + (st.structuresDestroyed || 0) * 12 + unlockedExtra * 30);
+    const level = 1 + Math.floor(xp / 100);
+    return {
+      level,
+      pct: xp % 100,
+      dmgBonusPct: (level - 1) * 8,
+      title: ''
+    };
+  }
+
+  function mapThreatTone(rawTone, rawLabel, diff) {
+    const t = String(rawTone || '').toLowerCase();
+    if (t === 'easy' || t === 'emerald' || t === 'green' || t === 'low' || t === 'own' || t === '#10b981') return 'easy';
+    if (t === 'fair' || t === 'even' || t === 'sky' || t === 'blue' || t === 'medium' || t === 'med' || t === '#38bdf8') return 'fair';
+    if (t === 'hard' || t === 'amber' || t === 'orange' || t === 'yellow' || t === 'high' || t === '#f59e0b') return 'hard';
+    if (t === 'extreme' || t === 'red' || t === 'danger' || t === 'crimson' || t === 'deadly' || t === 'boss' || t === '#ef4444') return 'extreme';
+
+    const l = String(rawLabel || '').toUpperCase();
+    if (l.includes('EASY') || l.includes('WEAK')) return 'easy';
+    if (l.includes('FAIR') || l.includes('EVEN') || l.includes('MATCH')) return 'fair';
+    if (l.includes('HARD') || l.includes('TOUGH')) return 'hard';
+    if (l.includes('EXTREME') || l.includes('DEADLY') || l.includes('BOSS') || l.includes('SUPER')) return 'extreme';
+
+    if (diff <= -1) return 'easy';
+    if (diff === 0) return 'fair';
+    if (diff === 1) return 'hard';
+    return 'extreme';
+  }
+
+  function resolveThreatComparison(c, isMine, playerLevel) {
+    const fallbackLvl = Math.max(1, (c.tier || 1) + (c.fortified || 0));
+    const tc = typeof game.getThreatComparison === 'function' ? game.getThreatComparison(c) : null;
+    const lvl = Math.max(1, Math.round(tc?.level ?? tc?.countryLevel ?? tc?.targetLevel ?? tc?.lvl ?? fallbackLvl));
+
+    if (isMine) {
+      const fort = c.fortified || 0;
+      return {
+        level: lvl,
+        text: fort > 0 ? `LVL ${lvl} • +${fort} FORT` : `LVL ${lvl} • HOME`,
+        tone: 'own'
+      };
+    }
+
+    const diff = typeof tc?.diff === 'number' ? tc.diff : (lvl - (playerLevel || 1));
+    const rawLabel = tc?.tag ?? tc?.label ?? tc?.rating ?? tc?.difficulty ?? tc?.tierLabel ?? tc?.text ?? '';
+    const tone = mapThreatTone(tc?.tone ?? tc?.color ?? tc?.severity ?? tc?.cls, rawLabel, diff);
+    const defaultLabel = tone === 'easy' ? 'EASY' : tone === 'fair' ? 'EVEN' : tone === 'hard' ? 'HARD' : 'EXTREME';
+    const labelStr = String(rawLabel || defaultLabel).trim();
+    const text = /^LVL\b/i.test(labelStr) ? labelStr.toUpperCase() : `LVL ${lvl} • ${labelStr.toUpperCase()}`;
+    return { level: lvl, text, tone };
+  }
+
+  function resolveStructHits(c, sKey, isMine, breached, jammed) {
+    const st = c.structures[sKey];
+    if (!st) return { text: '', tone: '', hits: 0 };
+
+    if (isMine) {
+      if (st.hp <= 5) return { text: 'DESTROYED', tone: 'dead', hits: 0 };
+      if (st.hp < st.maxHp - 0.5) return { text: 'DAMAGED', tone: 'warn', hits: 0 };
+      return { text: c.fortified > 0 ? `FORT +${c.fortified}` : 'INTACT', tone: 'ok', hits: 0 };
+    }
+
+    if ((sKey !== 'hq' && st.hp <= 5) || st.hp <= 0) {
+      return { text: 'DESTROYED', tone: 'dead', hits: 0 };
+    }
+    if (jammed) {
+      const rem = Math.max(1, Math.ceil(c.samJammedUntil - game.simTime));
+      return { text: `EMP ${rem}s`, tone: 'emp', hits: 0 };
+    }
+
+    if (typeof game.getStructureHitsLeft === 'function') {
+      const info = game.getStructureHitsLeft(c, sKey);
+      if (typeof info === 'number' && Number.isFinite(info)) {
+        const h = Math.max(0, Math.round(info));
+        if (sKey === 'hq') {
+          if (!breached) return { text: 'SHIELDED', tone: '', hits: h };
+          return { text: `${Math.max(1, h)}x ⚔`, tone: 'capture', hits: Math.max(1, h) };
+        }
+        if (h <= 0) return { text: 'DESTROYED', tone: 'dead', hits: 0 };
+        if (h === 1) return { text: '1 HIT!', tone: 'warn', hits: 1 };
+        return { text: `${h} hits`, tone: '', hits: h };
+      }
+      if (typeof info === 'string' && info.trim()) {
+        const up = info.toUpperCase();
+        const tone = up.includes('⚔') || up.includes('CAP') ? 'capture'
+                   : up.includes('DESTROY') || up.includes('DEAD') ? 'dead'
+                   : up.includes('1 HIT') ? 'warn'
+                   : up.includes('EMP') || up.includes('JAM') ? 'emp' : '';
+        const m = info.match(/\d+/);
+        return { text: info, tone, hits: m ? parseInt(m[0], 10) : 1 };
+      }
+      if (info && typeof info === 'object') {
+        const rawHits = info.hitsLeft ?? info.hits ?? info.count;
+        if (info.destroyed || rawHits === 0) {
+          return { text: info.label || info.text || 'DESTROYED', tone: 'dead', hits: 0 };
+        }
+        const h = Math.max(1, Math.round(rawHits ?? 1));
+        if (sKey === 'hq') {
+          if (!breached) return { text: info.label || 'SHIELDED', tone: info.tone || '', hits: h };
+          return { text: info.label || `${h}x ⚔`, tone: info.tone || 'capture', hits: h };
+        }
+        const text = info.label || info.text || (h === 1 ? '1 HIT!' : `${h} hits`);
+        const tone = info.tone || (h === 1 ? 'warn' : '');
+        return { text, tone, hits: h };
+      }
+    }
+
+    // Accurate fallback matching gameEngine.js damage values
+    if (sKey === 'hq') {
+      if (!breached) return { text: 'SHIELDED', tone: '', hits: null };
+      const hits = Math.max(1, Math.ceil(Math.max(1, st.hp) / 96));
+      return { text: `${hits}x ⚔`, tone: 'capture', hits };
+    }
+
+    const pl = game.nations[game.playerId];
+    const samJammed = game.simTime < c.samJammedUntil;
+    let estDmg = sKey === 'sam' ? 72 : 74;
+    if (pl) {
+      if (pl.unlocked.hypersonic) estDmg = 120;
+      else if (pl.unlocked.rocket && sKey !== 'sam') estDmg = 92;
+      if (samJammed && sKey !== 'sam') estDmg = Math.round(estDmg * 1.35);
+    }
+    const hits = Math.max(1, Math.ceil(Math.max(1, st.hp - 5) / Math.max(1, estDmg)));
+    return {
+      text: hits === 1 ? '1 HIT!' : `${hits} hits`,
+      tone: hits === 1 ? 'warn' : '',
+      hits
+    };
+  }
+
+  function resolveWeaponPreview(c, w, breached) {
+    const samJammed = game.simTime < c.samJammedUntil;
+    const isCritWeapon = samJammed && (w.id === 'jets' || w.id === 'rocket' || w.id === 'hypersonic');
+
+    if (typeof game.getWeaponPreview === 'function') {
+      const pv = game.getWeaponPreview(c, w.id, game.manualStruct);
+      if (typeof pv === 'string' && pv.trim()) {
+        const up = pv.toUpperCase();
+        const tone = up.includes('KILL') || up.includes('CAP') ? 'kill'
+                   : up.includes('CRIT') || up.includes('SPLIT') ? 'crit'
+                   : up.includes('EMP') || up.includes('JAM') ? 'emp'
+                   : up.includes('NEED') || up.includes('BREACH') || up.includes('FLAK') || up.includes('BLOCK') ? 'warn' : '';
+        return { text: pv, tone };
+      }
+      if (pv && typeof pv === 'object') {
+        const custom = pv.shortLabel || pv.shortText || pv.label || pv.text || pv.preview;
+        const dmg = pv.expectedDmg ?? pv.dmg ?? pv.damage ?? 0;
+        const hits = pv.hitsToDestroy ?? pv.hits ?? 0;
+        const isKill = !!(pv.canDestroyInOneHit || pv.kills || pv.isKill || pv.isCapture);
+        const isCrit = !!(pv.crit || pv.jammedCrit || isCritWeapon);
+        const isEmp = !!(pv.emp || pv.empSec || w.id === 'cyber');
+
+        if (custom) {
+          const up = String(custom).toUpperCase();
+          const tone = pv.tone || (
+            up.includes('KILL') || up.includes('CAP') ? (isCrit ? 'crit' : 'kill')
+            : up.includes('EMP') || up.includes('JAM') ? 'emp'
+            : up.includes('SPLIT') || isCrit ? 'crit'
+            : up.includes('BREACH') || up.includes('DOWN') ? 'warn'
+            : ''
+          );
+          return { text: String(custom), tone };
+        }
+        const tone = pv.tone || (isKill ? (isCrit ? 'crit' : 'kill') : isCrit ? 'crit' : isEmp ? 'emp' : pv.blocked ? 'warn' : '');
+        if (pv.isCapture) return { text: 'CAPTURE!', tone: 'kill' };
+        if (isKill) return { text: 'KILL!', tone };
+        if (isEmp) return { text: `EMP ${pv.empSec || 24}s`, tone: 'emp' };
+        if (dmg > 0) {
+          return { text: hits > 1 ? `−${Math.round(dmg)} (${hits}x)` : `−${Math.round(dmg)}`, tone };
+        }
+      }
+    }
+
+    // Exact fallback matching gameEngine.js combat formulas
+    const targetKey = game.pickSmartStruct(c, w.id, true);
+    const st = c.structures[targetKey];
+
+    if (w.id === 'cyber') return { text: 'EMP 24s', tone: 'emp' };
+    if (w.id === 'covert') return { text: 'SPLIT 50s', tone: 'crit' };
+    if (w.id === 'soldiers') {
+      if (!breached) return { text: 'BREACH 1ST', tone: 'warn' };
+      const hits = Math.max(1, Math.ceil(Math.max(1, st.hp) / 96));
+      return hits === 1
+        ? { text: 'CAPTURE!', tone: 'kill' }
+        : { text: `−96 HQ (${hits}x)`, tone: 'kill' };
+    }
+
+    let dmg = 45;
+    if (w.id === 'drones') dmg = targetKey === 'sam' ? 72 : 25;
+    else if (w.id === 'jets') dmg = (targetKey === 'base' || targetKey === 'ind') ? 74 : 34;
+    else if (w.id === 'rocket') dmg = (targetKey === 'ind' || targetKey === 'base') ? 92 : 58;
+    else if (w.id === 'hypersonic') dmg = 120;
+
+    if (isCritWeapon) dmg = Math.round(dmg * 1.35);
+    if (targetKey === 'hq' && !breached) dmg = Math.round(dmg * 0.25);
+
+    const remHp = targetKey === 'hq' ? st.hp : Math.max(0, st.hp - 5);
+    if (remHp > 0 && dmg >= remHp) {
+      return { text: 'KILL!', tone: isCritWeapon ? 'crit' : 'kill' };
+    }
+    const hits = Math.max(1, Math.ceil(Math.max(1, remHp) / Math.max(1, dmg)));
+    return {
+      text: `−${dmg} (${hits}x)`,
+      tone: isCritWeapon ? 'crit' : (w.id === 'drones' && targetKey === 'sam' ? 'emp' : '')
+    };
   }
 
   function syncQualityButtons() {
@@ -253,6 +496,19 @@ export function createUIController(game, callbacks = {}) {
     const funds = Math.floor(p.funds);
     const troops = Math.floor(p.troops);
     const tech = Math.floor(p.tech);
+    const prog = resolvePlayerProgress(p, count);
+
+    if (el.hudLevel && lastHud.level !== prog.level) {
+      lastHud.level = prog.level;
+      el.hudLevel.textContent = `LVL ${prog.level}`;
+      if (el.hudLevelWrap) {
+        el.hudLevelWrap.title = prog.title ? `LVL ${prog.level} • ${prog.title}` : `Command Level ${prog.level}`;
+      }
+    }
+    if (el.hudXpFill && lastHud.xpPct !== prog.pct) {
+      lastHud.xpPct = prog.pct;
+      el.hudXpFill.style.width = `${prog.pct}%`;
+    }
 
     if (el.hudCount && lastHud.count !== count) {
       lastHud.count = count;
@@ -298,10 +554,11 @@ export function createUIController(game, callbacks = {}) {
       btn.className = 'struct-btn';
       btn.innerHTML = `
         <div class="struct-top">
-          <span>${s.icon} ${s.name}</span>
-          <span class="struct-pct">100%</span>
+          <span class="struct-lbl">${s.icon} ${s.name}</span>
+          <span class="struct-pct">100/100</span>
         </div>
         <div class="struct-track"><div class="struct-fill" style="width:100%"></div></div>
+        <div class="struct-sub">2 hits</div>
       `;
       btn.onclick = () => {
         game.manualStruct = game.manualStruct === s.key ? null : s.key;
@@ -312,7 +569,8 @@ export function createUIController(game, callbacks = {}) {
       sWrap._nodes[s.key] = {
         btn,
         pctEl: btn.querySelector('.struct-pct'),
-        fillEl: btn.querySelector('.struct-fill')
+        fillEl: btn.querySelector('.struct-fill'),
+        subEl: btn.querySelector('.struct-sub')
       };
     }
   }
@@ -381,8 +639,11 @@ export function createUIController(game, callbacks = {}) {
           btn.type = 'button';
           btn.className = 'w-btn';
           btn.innerHTML = `
-            <span class="w-icon">${w.icon}</span>
-            <span class="w-name">${w.name}</span>
+            <span class="w-head">
+              <span class="w-icon">${w.icon}</span>
+              <span class="w-name">${w.name}</span>
+            </span>
+            <span class="w-prev">—</span>
             <span class="w-cost">$${w.cost}</span>
           `;
           btn.onclick = () => {
@@ -391,12 +652,15 @@ export function createUIController(game, callbacks = {}) {
             if (!cur || !p) return;
             if (!p.unlocked[w.id]) {
               if (p.tech >= w.tech) {
-                p.tech -= w.tech;
-                p.unlocked[w.id] = true;
-                SFX.capture();
-                showToast(`🔓 Unlocked ${w.name}!`, '#38bdf8');
-                renderDock();
-                updateHud();
+                const ok = typeof game.researchWeapon === 'function'
+                  ? game.researchWeapon(w.id)
+                  : ((p.tech -= w.tech), (p.unlocked[w.id] = true), true);
+                if (ok) {
+                  SFX.capture();
+                  showToast(`🔓 Unlocked ${w.name}!`, '#38bdf8');
+                  renderDock();
+                  updateHud();
+                }
               }
               return;
             }
@@ -404,7 +668,11 @@ export function createUIController(game, callbacks = {}) {
             renderDock();
             updateHud();
           };
-          wWrap._wBtns[w.id] = { btn, costEl: btn.querySelector('.w-cost') };
+          wWrap._wBtns[w.id] = {
+            btn,
+            prevEl: btn.querySelector('.w-prev'),
+            costEl: btn.querySelector('.w-cost')
+          };
         }
       }
       for (const w of WEAPONS) {
@@ -425,12 +693,21 @@ export function createUIController(game, callbacks = {}) {
     const isAlly = pl.allies.has(c.owner);
     const breached = game.isBreached(c);
     const samUp = game.samChance(c) > 0.25;
+    const ownedCount = game.getOwned(game.playerId).length;
+    const playerProg = resolvePlayerProgress(pl, ownedCount);
 
     if (el.dockColor) {
       el.dockColor.style.background =
         isMine ? '#10b981' : isWar ? '#ef4444' : isAlly ? '#0ea5e9' : `rgb(${ow.color.join(',')})`;
     }
     if (el.dockName) el.dockName.textContent = c.name;
+
+    if (el.dockLevelBadge) {
+      const threat = resolveThreatComparison(c, isMine, playerProg.level);
+      el.dockLevelBadge.textContent = threat.text;
+      el.dockLevelBadge.className = `lvl-pill ${threat.tone}`;
+    }
+
     if (el.dockOwner) el.dockOwner.textContent = c.owner !== c.id ? `(${ow.name})` : '';
 
     if (el.dockStatus) {
@@ -467,25 +744,114 @@ export function createUIController(game, callbacks = {}) {
       }
     }
 
-    // Update 4 reused structure meter nodes
+    // Prominent Overall Country Health / Occupation Progress Bar
+    if (el.dockOverallWrap) {
+      const summary = typeof game.getCountryHealthSummary === 'function'
+        ? game.getCountryHealthSummary(c)
+        : null;
+      let totalHp = 0;
+      let totalMax = 0;
+      for (const s of STRUCTS) {
+        const st = c.structures[s.key];
+        totalHp += Math.max(0, st.hp);
+        totalMax += Math.max(1, st.maxHp);
+      }
+      const fallbackPct = Math.max(0, Math.min(100, Math.round((totalHp / Math.max(1, totalMax)) * 100)));
+      const defensePct = summary ? summary.defensePct : fallbackPct;
+      const overallPct = summary ? summary.overallPct : fallbackPct;
+      const isDamaged = totalHp < totalMax - 1;
+
+      if (isMine && !isDamaged) {
+        el.dockOverallWrap.classList.add('hidden');
+      } else {
+        el.dockOverallWrap.classList.remove('hidden');
+        el.dockOverallWrap.classList.toggle('breached', !isMine && breached);
+
+        if (isMine) {
+          if (el.dockHealthPhase) {
+            el.dockHealthPhase.textContent = `HOMELAND INTEGRITY ${overallPct}% • Repair ($80)`;
+          }
+          if (el.dockHealthVal) {
+            el.dockHealthVal.textContent = `${overallPct}%`;
+            el.dockHealthVal.className = `dock-health-val ${overallPct >= 60 ? 'own' : 'mid'}`;
+          }
+          if (el.dockOverallFill) {
+            el.dockOverallFill.style.width = `${overallPct}%`;
+            el.dockOverallFill.className = `dock-health-fill ${overallPct >= 60 ? 'own' : 'mid'}`;
+          }
+        } else if (breached) {
+          const hq = c.structures.hq;
+          const hqHp = summary ? summary.hqHp : Math.max(0, Math.ceil(hq.hp));
+          const hqMax = summary ? summary.hqMaxHp : Math.round(hq.maxHp);
+          const hqPct = Math.max(8, Math.min(100, summary ? summary.hqPct : Math.round((hq.hp / Math.max(1, hq.maxHp)) * 100)));
+          const hqHitInfo = resolveStructHits(c, 'hq', false, true, false);
+          const hits = Math.max(1, summary?.captureHitsLeft || hqHitInfo.hits || Math.ceil(Math.max(1, hq.hp) / 96));
+
+          if (el.dockHealthPhase) {
+            el.dockHealthPhase.textContent = `★ BREACHED — HQ ${hqHp}/${hqMax} (${hits} Soldier hit${hits === 1 ? '' : 's'} to capture!)`;
+          }
+          if (el.dockHealthVal) {
+            el.dockHealthVal.textContent = hits === 1 ? '1 HIT!' : `${hits} HITS`;
+            el.dockHealthVal.className = 'dock-health-val breached';
+          }
+          if (el.dockOverallFill) {
+            el.dockOverallFill.style.width = `${hqPct}%`;
+            el.dockOverallFill.className = 'dock-health-fill breached';
+          }
+        } else {
+          const baseDown = c.structures.base.hp < c.structures.base.maxHp * 0.22;
+          const samDown = c.structures.sam.hp < c.structures.sam.maxHp * 0.25 || game.simTime < c.samJammedUntil;
+          const indDown = c.structures.ind.hp < c.structures.ind.maxHp * 0.25;
+          const phaseGoal = !baseDown && !samDown && !indDown
+            ? 'Break Base + 1 site'
+            : !baseDown
+              ? 'Break Base to breach!'
+              : 'Break SAM or Silo to breach!';
+          const tone = defensePct > 65 ? '' : defensePct > 35 ? 'mid' : 'weak';
+
+          if (el.dockHealthPhase) {
+            el.dockHealthPhase.textContent = `DEFENSE ${defensePct}% • ${phaseGoal}`;
+          }
+          if (el.dockHealthVal) {
+            el.dockHealthVal.textContent = `${defensePct}%`;
+            el.dockHealthVal.className = `dock-health-val ${tone}`;
+          }
+          if (el.dockOverallFill) {
+            el.dockOverallFill.style.width = `${defensePct}%`;
+            el.dockOverallFill.className = `dock-health-fill ${tone}`;
+          }
+        }
+      }
+    }
+
+    // Update 4 reused structure meter nodes (exact HP & hits remaining)
     ensureStructNodes();
     if (el.dockStructs?._nodes) {
       for (const s of STRUCTS) {
         const st = c.structures[s.key];
-        const pct = Math.max(0, Math.min(100, Math.round((st.hp / st.maxHp) * 100)));
+        const hpDisp = Math.max(0, Math.round(st.hp));
+        const maxDisp = Math.round(st.maxHp);
+        const pct = Math.max(0, Math.min(100, Math.round((st.hp / Math.max(1, st.maxHp)) * 100)));
         const jammed = s.key === 'sam' && game.simTime < c.samJammedUntil;
+        const dead = (s.key !== 'hq' && st.hp <= 5) || st.hp <= 0;
         const locked = game.manualStruct === s.key;
-        const fillCol = jammed ? '#38bdf8' : pct <= 20 ? '#ef4444' : pct <= 55 ? '#f59e0b' : '#10b981';
+        const fillCol = jammed ? '#38bdf8' : dead || pct <= 22 ? '#ef4444' : pct <= 55 ? '#f59e0b' : '#10b981';
         const node = el.dockStructs._nodes[s.key];
+        const subInfo = resolveStructHits(c, s.key, isMine, breached, jammed);
+
         node.btn.classList.toggle('locked', locked);
-        node.pctEl.textContent = jammed ? 'EMP' : `${pct}%`;
-        node.pctEl.className = `struct-pct ${jammed ? 'emp' : pct <= 20 ? 'low' : ''}`;
+        node.pctEl.textContent = jammed ? 'EMP' : dead ? 'DEAD' : `${hpDisp}/${maxDisp}`;
+        node.pctEl.className = `struct-pct ${jammed ? 'emp' : dead ? 'dead' : pct <= 25 ? 'low' : ''}`;
         node.fillEl.style.width = `${pct}%`;
         node.fillEl.style.background = fillCol;
+        if (node.subEl) {
+          node.subEl.textContent = subInfo.text;
+          node.subEl.className = `struct-sub ${subInfo.tone}`;
+        }
       }
     }
 
-    // Update reused weapon / homeland buttons
+    // Update reused weapon / homeland buttons (cost + exact damage/kill preview)
     ensureWeaponNodes(isMine);
     if (isMine && el.dockWeapons?._ownBtns) {
       const { bRep, bFort } = el.dockWeapons._ownBtns;
@@ -494,7 +860,7 @@ export function createUIController(game, callbacks = {}) {
       bFort.textContent = c.fortified >= 3 ? '🛡 MAX FORTIFIED' : `🛡 Fortify (${c.fortified}/3) • $120`;
     } else if (!isMine && el.dockWeapons?._wBtns) {
       for (const w of WEAPONS) {
-        const { btn, costEl } = el.dockWeapons._wBtns[w.id];
+        const { btn, prevEl, costEl } = el.dockWeapons._wBtns[w.id];
         const unlocked = !!pl.unlocked[w.id];
         const orig = game.bestOrigin(game.playerId, c, w.id);
         const inRange = !!(orig && orig.deg <= w.range);
@@ -507,6 +873,8 @@ export function createUIController(game, callbacks = {}) {
           (!samUp && !breached && (w.id === 'jets' || w.id === 'rocket' || w.id === 'hypersonic'))
         );
 
+        const pv = resolveWeaponPreview(c, w, breached);
+
         btn.className = `w-btn ${
           isCapture && inRange && canBuy ? 'capture-now'
             : canUnlock ? 'unlockable'
@@ -514,10 +882,14 @@ export function createUIController(game, callbacks = {}) {
             : ''
         }`;
         btn.disabled = unlocked ? (!inRange || !canBuy) : !canUnlock;
+
+        if (prevEl) {
+          prevEl.textContent = pv.text;
+          prevEl.className = `w-prev ${pv.tone}`;
+        }
         costEl.textContent = !unlocked ? (canUnlock ? `🔓 ${w.tech}⚡` : `🔒 ${w.tech}⚡`)
           : (!orig && w.silo) ? 'NO SILO'
           : !inRange ? 'RANGE'
-          : isCapture ? 'CAPTURE!'
           : `$${w.cost}`;
       }
     }

@@ -398,35 +398,54 @@ function syncOverlayLabels(dt) {
   const selId = game.selectedId;
   const playerId = game.playerId;
 
+  const pNation = game.nations[playerId];
+
   for (let i = 0; i < countries.length; i++) {
     const c = countries[i];
     const isSel = selId === c.id || (!started && playerId === c.id);
     const isMine = started && c.owner === playerId;
-    const show = isSel || isMine || c.tier === 3 ||
+    const isWar = started && pNation && pNation.enemies.has(c.owner);
+    const isDamaged = started && (
+      c.structures.sam.hp < c.structures.sam.maxHp * 0.98 ||
+      c.structures.base.hp < c.structures.base.maxHp * 0.98 ||
+      c.structures.ind.hp < c.structures.ind.maxHp * 0.98 ||
+      c.structures.hq.hp < c.structures.hq.maxHp * 0.98
+    );
+    const show = isSel || isMine || isWar || isDamaged || c.tier === 3 ||
                  (c.tier === 2 && dist < 2.2) ||
                  (dist < 1.65 && c.area > 14);
     if (!show) continue;
 
     // Single scratch vector — never clone() per frame!
-    _labelPos.copy(c.centerVec).multiplyScalar(1.022);
+    _labelPos.copy(c.centerVec).multiplyScalar(1.024);
     const scr = globe.projectToScreen(_labelPos, _scrOut);
-    if (!scr || scr.x < -30 || scr.x > vpW + 30 || scr.y < -20 || scr.y > vpH + 20) continue;
+    if (!scr || scr.x < -40 || scr.x > vpW + 40 || scr.y < -25 || scr.y > vpH + 25) continue;
 
     visibleLabelIds.add(c.id);
     let rec = labelNodes.get(c.id);
     if (!rec) {
       const el = document.createElement('div');
-      el.className = 'globe-label';
+      el.className = 'globe-tag';
       el.style.left = '0px';
       el.style.top = '0px';
+      el.innerHTML = `<div class="globe-name-row"><span class="globe-label"></span><span class="globe-lvl"></span></div><div class="globe-hp-bar" style="display:none"><div class="globe-hp-fill"></div></div>`;
       overlayLayer.appendChild(el);
       rec = {
         el,
+        nameEl: el.querySelector('.globe-label'),
+        lvlEl: el.querySelector('.globe-lvl'),
+        hpBarEl: el.querySelector('.globe-hp-bar'),
+        hpFillEl: el.querySelector('.globe-hp-fill'),
         visible: true,
         lastX: -99999,
         lastY: -99999,
         lastText: '',
-        lastClass: 'globe-label'
+        lastClass: '',
+        lastLvlText: '',
+        lastLvlClass: '',
+        lastHpShow: false,
+        lastHpPct: -1,
+        lastHpClass: ''
       };
       labelNodes.set(c.id, rec);
     } else if (!rec.visible) {
@@ -438,7 +457,7 @@ function syncOverlayLabels(dt) {
     const txt = br ? `${c.name} ★` : c.name;
     if (rec.lastText !== txt) {
       rec.lastText = txt;
-      rec.el.textContent = txt;
+      rec.nameEl.textContent = txt;
     }
 
     const cls = isSel ? 'globe-label sel'
@@ -447,7 +466,53 @@ function syncOverlayLabels(dt) {
       : 'globe-label';
     if (rec.lastClass !== cls) {
       rec.lastClass = cls;
-      rec.el.className = cls;
+      rec.nameEl.className = cls;
+    }
+
+    // Level pill awareness directly on the 3D globe
+    const showLvl = started || isSel || c.tier === 3;
+    let lvlTxt = '';
+    let lvlCls = 'globe-lvl';
+    if (showLvl) {
+      const cmp = game.getThreatComparison(c);
+      lvlTxt = `L${cmp.level}`;
+      if (isMine) lvlCls = 'globe-lvl mine';
+      else if (cmp.tag === 'EASY') lvlCls = 'globe-lvl easy';
+      else if (cmp.tag === 'EVEN') lvlCls = 'globe-lvl fair';
+      else if (cmp.tag === 'HARD') lvlCls = 'globe-lvl hard';
+      else lvlCls = 'globe-lvl extreme';
+    }
+    if (rec.lastLvlText !== lvlTxt) {
+      rec.lastLvlText = lvlTxt;
+      rec.lvlEl.textContent = lvlTxt;
+      rec.lvlEl.style.display = lvlTxt ? '' : 'none';
+    }
+    if (rec.lastLvlClass !== lvlCls) {
+      rec.lastLvlClass = lvlCls;
+      rec.lvlEl.className = lvlCls;
+    }
+
+    // Live floating mini-healthbar for selected, war, or damaged countries!
+    const showHp = started && (isSel || isWar || isDamaged);
+    if (rec.lastHpShow !== showHp) {
+      rec.lastHpShow = showHp;
+      rec.hpBarEl.style.display = showHp ? '' : 'none';
+    }
+    if (showHp) {
+      const sum = game.getCountryHealthSummary(c);
+      const pct = br ? sum.hqPct : sum.overallPct;
+      const hpCls = br ? 'globe-hp-fill breached'
+        : pct <= 35 ? 'globe-hp-fill red'
+        : pct <= 70 ? 'globe-hp-fill amber'
+        : 'globe-hp-fill green';
+      if (rec.lastHpPct !== pct) {
+        rec.lastHpPct = pct;
+        rec.hpFillEl.style.width = `${pct}%`;
+      }
+      if (rec.lastHpClass !== hpCls) {
+        rec.lastHpClass = hpCls;
+        rec.hpFillEl.className = hpCls;
+      }
     }
 
     const ix = Math.round(scr.x);

@@ -81,6 +81,12 @@
         <span class="dot-green"></span>
         <span id="hudName" class="hud-name">Morocco</span>
       </button>
+      <div id="hudLevelWrap" class="hud-lvl-wrap" title="Command Level &amp; XP">
+        <span id="hudLevel" class="hud-lvl-badge">LVL 1</span>
+        <div class="hud-xp-track">
+          <div id="hudXpFill" class="hud-xp-fill" style="width:0%"></div>
+        </div>
+      </div>
       <span class="sep">|</span>
       <span class="res green">🗺<b id="hudCount">1</b></span>
       <span class="res amber">$<b id="hudFunds">275</b></span>
@@ -111,6 +117,7 @@
       <div class="dock-title-row">
         <span id="dockColor" class="dock-dot"></span>
         <span id="dockName" class="dock-name">Spain</span>
+        <span id="dockLevelBadge" class="lvl-pill fair">LVL 2 • FAIR</span>
         <span id="dockOwner" class="dock-owner"></span>
         <span id="dockStatus" class="badge">⚡ BREAK SAM</span>
         <span id="dockAllies" class="badge ally hidden">🛡 6</span>
@@ -118,6 +125,16 @@
       <div class="dock-right">
         <button id="btnDockDiplo" class="diplo-btn hidden">🤝 $140</button>
         <button id="btnDockClose" class="close-btn" aria-label="Close">✕</button>
+      </div>
+    </div>
+
+    <div id="dockOverallWrap" class="dock-health-wrap">
+      <div class="dock-health-top">
+        <span id="dockHealthPhase" class="dock-health-phase">DEFENSE 100% • Break Base + 1 site</span>
+        <span id="dockHealthVal" class="dock-health-val">100%</span>
+      </div>
+      <div class="dock-health-track">
+        <div id="dockOverallFill" class="dock-health-fill" style="width:100%"></div>
       </div>
     </div>
 

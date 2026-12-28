@@ -80,6 +80,108 @@ html, body {
 .globe-label.mine { color: #6ee7b7; }
 .globe-label.sel { color: #fde047; font-size: 12px; }
 .globe-label.breached { color: #fbbf24; }
+.globe-name-row .globe-label { position: static; transform: none; }
+
+/* 3D Globe Floating Mini-Healthbars & Level Pills (GPU-composited) */
+.globe-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  pointer-events: none;
+  will-change: transform;
+  transform: translate3d(0, 0, 0) translate(-50%, -50%);
+  white-space: nowrap;
+}
+.globe-name-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.1;
+  color: rgba(241, 245, 249, 0.94);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96), 0 0 8px rgba(0, 0, 0, 0.85);
+}
+.globe-tag.mine .globe-name-row { color: #6ee7b7; }
+.globe-tag.sel .globe-name-row { color: #fde047; font-size: 12px; font-weight: 800; }
+.globe-tag.breached .globe-name-row { color: #34d399; font-weight: 800; }
+.globe-tag.war .globe-name-row,
+.globe-tag.enemy .globe-name-row { color: #fca5a5; }
+.globe-tag.ally .globe-name-row { color: #7dd3fc; }
+
+.globe-lvl {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9px;
+  font-weight: 900;
+  line-height: 1;
+  padding: 1.5px 4px;
+  border-radius: 4px;
+  background: rgba(7, 14, 27, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.44);
+  color: #e2e8f0;
+  text-shadow: none;
+}
+.globe-lvl.easy,
+.globe-lvl.mine {
+  background: rgba(6, 78, 59, 0.92);
+  border-color: rgba(16, 185, 129, 0.65);
+  color: #6ee7b7;
+}
+.globe-lvl.fair,
+.globe-lvl.even {
+  background: rgba(12, 74, 110, 0.92);
+  border-color: rgba(56, 189, 248, 0.6);
+  color: #7dd3fc;
+}
+.globe-lvl.hard {
+  background: rgba(120, 53, 15, 0.92);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fcd34d;
+}
+.globe-lvl.extreme,
+.globe-lvl.boss {
+  background: rgba(127, 29, 29, 0.94);
+  border-color: rgba(248, 113, 113, 0.72);
+  color: #fca5a5;
+}
+
+.globe-hp-bar {
+  width: 46px;
+  height: 4px;
+  border-radius: 99px;
+  background: rgba(2, 6, 23, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  overflow: hidden;
+}
+.globe-tag.breached .globe-hp-bar {
+  border-color: rgba(52, 211, 153, 0.78);
+}
+.globe-hp-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: #10b981;
+  transition: width 0.2s ease, background-color 0.2s ease;
+}
+.globe-hp-fill.green,
+.globe-hp-fill.high { background: #10b981; }
+.globe-hp-fill.amber,
+.globe-hp-fill.mid { background: #f59e0b; }
+.globe-hp-fill.red,
+.globe-hp-fill.low { background: #ef4444; }
+.globe-hp-fill.breached {
+  background: #34d399;
+  will-change: opacity;
+  animation: breachedPulse 0.95s ease-in-out infinite;
+}
+@keyframes breachedPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
 
 .hit-float {
   position: absolute;
@@ -415,6 +517,41 @@ html, body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.hud-lvl-wrap {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.hud-lvl-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  padding: 2.5px 6px;
+  border-radius: 999px;
+  background: rgba(120, 53, 15, 0.78);
+  border: 1px solid rgba(251, 191, 36, 0.58);
+  color: #fde68a;
+  white-space: nowrap;
+}
+.hud-xp-track {
+  width: 100%;
+  min-width: 40px;
+  height: 2.5px;
+  border-radius: 99px;
+  background: rgba(2, 6, 23, 0.92);
+  overflow: hidden;
+}
+.hud-xp-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #f59e0b, #34d399);
+  transition: width 0.28s ease;
+}
 .res {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-weight: 700;
@@ -572,6 +709,41 @@ html, body {
   border-color: rgba(56, 189, 248, 0.45);
 }
 
+/* Country Level & Threat Comparison Pill */
+.lvl-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  padding: 2.5px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.92);
+  color: #e2e8f0;
+  white-space: nowrap;
+}
+.lvl-pill.easy,
+.lvl-pill.own {
+  background: rgba(6, 78, 59, 0.92);
+  border-color: rgba(16, 185, 129, 0.56);
+  color: #6ee7b7;
+}
+.lvl-pill.fair {
+  background: rgba(12, 74, 110, 0.92);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+}
+.lvl-pill.hard {
+  background: rgba(120, 53, 15, 0.92);
+  border-color: rgba(251, 191, 36, 0.6);
+  color: #fcd34d;
+}
+.lvl-pill.extreme {
+  background: rgba(127, 29, 29, 0.94);
+  border-color: rgba(248, 113, 113, 0.72);
+  color: #fca5a5;
+}
+
 .dock-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .diplo-btn {
   border: 1px solid rgba(16, 185, 129, 0.48);
@@ -608,14 +780,103 @@ html, body {
 }
 .close-btn:active { transform: scale(0.92); }
 
+/* Prominent Overall Country Health / Occupation Progress Bar */
+.dock-health-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 9px 7px;
+  border-radius: 11px;
+  background: rgba(2, 6, 23, 0.68);
+  border: 1px solid rgba(51, 65, 85, 0.72);
+}
+.dock-health-wrap.breached {
+  background: rgba(6, 78, 59, 0.36);
+  border-color: rgba(52, 211, 153, 0.62);
+}
+.dock-health-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dock-health-phase {
+  font-size: 11px;
+  font-weight: 800;
+  color: #e2e8f0;
+  letter-spacing: 0.01em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dock-health-wrap.breached .dock-health-phase {
+  color: #a7f3d0;
+}
+.dock-health-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 900;
+  color: #fca5a5;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.dock-health-val.mid { color: #fcd34d; }
+.dock-health-val.weak { color: #fde047; }
+.dock-health-val.breached { color: #34d399; }
+.dock-health-val.own { color: #6ee7b7; }
+
+.dock-health-track {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  border-radius: 99px;
+  background: #020617;
+  border: 1px solid rgba(71, 85, 105, 0.45);
+  overflow: hidden;
+}
+.dock-health-track::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    90deg,
+    transparent 0,
+    transparent calc(25% - 1px),
+    rgba(2, 6, 23, 0.65) calc(25% - 1px),
+    rgba(2, 6, 23, 0.65) 25%
+  );
+}
+.dock-health-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #dc2626, #ef4444);
+  transition: width 0.24s ease;
+}
+.dock-health-fill.mid {
+  background: linear-gradient(90deg, #d97706, #f59e0b);
+}
+.dock-health-fill.weak {
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+}
+.dock-health-fill.own {
+  background: linear-gradient(90deg, #059669, #10b981);
+}
+.dock-health-fill.breached {
+  background: linear-gradient(90deg, #10b981, #34d399);
+  will-change: opacity;
+  animation: breachedPulse 0.95s ease-in-out infinite;
+}
+
 /* 4 Structure Health Bars */
 .struct-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .struct-btn {
   border: 1px solid rgba(51, 65, 85, 0.85);
   background: rgba(15, 23, 42, 0.92);
   border-radius: 11px;
-  padding: 7px 7px;
-  min-height: 44px;
+  padding: 6px 7px;
+  min-height: 48px;
   text-align: left;
   color: #f1f5f9;
   cursor: pointer;
@@ -631,15 +892,24 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 2px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 800;
+}
+.struct-lbl {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .struct-pct {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
+  font-size: 10px;
+  font-weight: 800;
   color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
-.struct-pct.low { color: #f87171; }
+.struct-pct.low { color: #fbbf24; }
+.struct-pct.dead { color: #f87171; }
 .struct-pct.emp { color: #38bdf8; }
 .struct-track {
   width: 100%;
@@ -647,13 +917,29 @@ html, body {
   background: #020617;
   border-radius: 99px;
   overflow: hidden;
-  margin-top: 5px;
+  margin-top: 4px;
 }
 .struct-fill {
   height: 100%;
   border-radius: 99px;
   transition: width 0.22s ease;
 }
+.struct-sub {
+  margin-top: 3px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.struct-sub.warn { color: #fbbf24; font-weight: 800; }
+.struct-sub.dead { color: #f87171; opacity: 0.85; }
+.struct-sub.emp { color: #38bdf8; }
+.struct-sub.capture { color: #34d399; font-weight: 900; }
+.struct-sub.ok { color: #6ee7b7; }
 
 /* Tactile Weapon Grid */
 .weapon-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
@@ -661,12 +947,12 @@ html, body {
 
 .w-btn {
   position: relative;
-  min-height: 54px;
+  min-height: 58px;
   border: 1px solid rgba(71, 85, 105, 0.72);
   background: rgba(15, 23, 42, 0.95);
   color: #f8fafc;
   border-radius: 12px;
-  padding: 6px 4px;
+  padding: 5px 3px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -674,6 +960,7 @@ html, body {
   gap: 2px;
   cursor: pointer;
   transition: transform 0.1s ease, border-color 0.14s ease;
+  min-width: 0;
 }
 .w-btn:active:not(:disabled) { transform: scale(0.95); }
 .w-btn:disabled { opacity: 0.36; cursor: not-allowed; }
@@ -707,13 +994,48 @@ html, body {
   100% { opacity: 0; transform: scale(1.07); }
 }
 
-.w-icon { font-size: 17px; line-height: 1; }
-.w-name { font-size: 11px; font-weight: 800; line-height: 1.1; }
+.w-head {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  max-width: 100%;
+  line-height: 1.1;
+}
+.w-icon { font-size: 13px; line-height: 1; flex-shrink: 0; }
+.w-name {
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.w-prev {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1.1;
+  color: #cbd5e1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.w-prev.kill { color: #34d399; font-weight: 900; }
+.w-prev.crit { color: #fde047; font-weight: 900; }
+.w-prev.emp  { color: #38bdf8; }
+.w-prev.warn { color: #fb923c; }
+.w-btn.capture-now .w-prev { color: #022c22; font-weight: 900; }
+.w-btn.unlockable .w-prev { color: #e0f2fe; }
+
 .w-cost {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 10px;
   font-weight: 700;
   color: #fcd34d;
+  line-height: 1.1;
 }
 .w-btn.capture-now .w-cost { color: #022c22; font-weight: 900; }
 .w-btn.unlockable .w-cost { color: #bae6fd; }
@@ -882,6 +1204,14 @@ html, body {
 }
 .search-input::placeholder { color: #64748b; }
 .search-input:focus { border-color: #38bdf8; }
+.search-input::-webkit-search-cancel-button,
+.search-input::-webkit-search-decoration,
+.search-input::-webkit-search-results-button,
+.search-input::-webkit-search-results-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
 .search-clear {
   position: absolute;
   right: 8px;
@@ -1023,10 +1353,18 @@ html, body {
 /* RESPONSIVE MOBILE ERGONOMICS */
 @media (max-width: 520px) {
   .weapon-grid { grid-template-columns: repeat(4, 1fr); }
-  .res-pill { padding: 6px 10px; gap: 7px; font-size: 11.5px; }
-  .home-btn { max-width: 82px; font-size: 12px; }
-  .dock-name { font-size: 14px; max-width: 118px; }
-  .command-dock { padding: 10px; gap: 8px; }
+  .res-pill { padding: 5px 9px; gap: 6px; font-size: 11px; }
+  .home-btn { max-width: 72px; font-size: 12px; }
+  .hud-lvl-badge { font-size: 9px; padding: 2px 5px; }
+  .hud-xp-track { min-width: 34px; }
+  .dock-name { font-size: 14px; max-width: 108px; }
+  .lvl-pill { font-size: 9.5px; padding: 2px 6px; }
+  .dock-health-phase { font-size: 10.5px; }
+  .struct-btn { padding: 5px 5px; }
+  .struct-top { font-size: 10px; }
+  .struct-pct { font-size: 9.5px; }
+  .struct-sub { font-size: 9px; }
+  .command-dock { padding: 9px 10px; gap: 7px; }
   .start-top { padding: 7px 12px; gap: 7px; }
   .brand { font-size: 11px; }
   .sub { font-size: 11px; }
